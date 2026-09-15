@@ -1,0 +1,149 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { findAllPhrases } from '../src/anchor/text.js';
+import { buildTermIndex, termOccurrences, isMarkableTerm, termKey } from '../src/terms.js';
+import { filterCards, markSegments, tokenize } from '../src/cardsearch.js';
+
+/* ---------------- findAllPhrases ---------------- */
+
+test('findAllPhrases returns every boundary-respecting, case-insensitive hit in order', () => {
+  const text = 'Entropy rises. The entropy of a closed system, and its Entropy alone, never falls. Workload.';
+  const hits = findAllPhrases(text, 'entropy');
+  assert.equal(hits.length, 3);
+  assert.deepEqual(hits.map((hit) => text.slice(hit.start, hit.end)), ['Entropy', 'entropy', 'Entropy']);
+  assert.deepEqual(findAllPhrases(text, 'load'), [], 'must not match inside "Workload"');
+});
+
+test('findAllPhrases tolerates line breaks inside a multi-word term and honours the limit', () => {
+  const text = 'social\ncontract here, social contract there, social  contract everywhere';
+  assert.equal(findAllPhrases(text, 'social contract').length, 3);
+  assert.equal(findAllPhrases(text, 'social contract', { limit: 2 }).length, 2);
+  assert.deepEqual(findAllPhrases(text, ''), []);
+});
+
+/* ---------------- term eligibility ---------------- */
+
+test('a term is a short front, not a highlighted passage or a stop word', () => {
+  assert.ok(isMarkableTerm('Entropy'));
+  assert.ok(isMarkableTerm('social contract theory'));
+  assert.ok(isMarkableTerm('GDP'));
+  assert.ok(!isMarkableTerm('the'), 'stop words never light up');
+  assert.ok(!isMarkableTerm('is'), 'too short');
+  assert.ok(!isMarkableTerm('A book worth reading twice is rarely a book that yields itself on the first pass.'));
+  assert.ok(!isMarkableTerm('one two three four five six seven'));
+  assert.ok(!isMarkableTerm('...'));
+});
+
+test('termKey folds case, accents and trailing punctuation', () => {
+  assert.equal(termKey('Laissez-faire:'), 'laissez-faire');
+  assert.equal(termKey('  Régime  '), 'regime');
+});
+
+/* ---------------- term index ---------------- */
+
+const local = [
+  { id: 'c1', front: 'Entropy', back: 'A measure of disorder.' },
+  { id: 'c2', front: 'The mind is not a vessel to be filled but a fire to be kindled', back: 'Plutarch' },
+];
+const folderReadings = [
+  { id: 'r1', name: 'This reading', flashcards: [{ id: 'x', front: 'Entropy', back: 'should be skipped, it is the local reading' }] },
+  { id: 'r2', name: 'Week 2', flashcards: [{ id: 'c3', front: 'entropy', back: 'From week 2.' }, { id: 'c4', front: 'Enthalpy', back: 'Heat content.' }] },
+  { id: 'r3', name: 'Week 3', flashcards: [{ id: 'c5', front: 'Enthalpy', back: 'Later duplicate.' }, { id: 'c6', front: 'Gibbs free energy', back: 'G = H − TS.' }] },
+];
+
+test('buildTermIndex merges local and folder cards, local first, longest term first', () => {
+  const terms = buildTermIndex({ local, localReading: { id: 'r1', name: 'This reading' }, folderReadings });
+  const byKey = Object.fromEntries(terms.map((term) => [term.key, term]));
+
+  assert.equal(byKey.entropy.cardId, 'c1', 'the local card wins over a folder card for the same term');
+  assert.equal(byKey.entropy.local, true);
+  assert.equal(byKey.enthalpy.cardId, 'c4', 'first folder definition wins');
+  assert.equal(byKey.enthalpy.readingName, 'Week 2');
+  assert.equal(byKey.enthalpy.local, false);
+  assert.ok(byKey['gibbs free energy']);
+  assert.ok(!terms.some((term) => term.front.startsWith('The mind is not')), 'a passage is not a term');
+  assert.equal(terms[0].front, 'Gibbs free energy', 'longest first so it claims its span before shorter terms');
+});
+
+test('buildTermIndex with nothing known is empty', () => {
+  assert.deepEqual(buildTermIndex({}), []);
+  assert.deepEqual(buildTermIndex({ local: [{ id: 'c', front: '', back: '' }] }), []);
+});
+
+/* ---------------- occurrences ---------------- */
+
+test('termOccurrences skips the highlighted first mention and marks the later ones', () => {
+  const text = 'Entropy is disorder. Later, entropy again; and ENTROPY once more. Enthalpy too.';
+  const terms = buildTermIndex({ local, localReading: { id: 'r1' }, folderReadings });
+  const first = findAllPhrases(text, 'Entropy')[0];
+
+  const hits = termOccurrences(text, terms, [first]);
+  const words = hits.map((hit) => text.slice(hit.start, hit.end));
+  assert.deepEqual(words, ['entropy', 'ENTROPY', 'Enthalpy']);
+  assert.ok(hits.every((hit, i) => i === 0 || hit.start >= hits[i - 1].end), 'in order and non-overlapping');
+  assert.equal(hits[2].term.readingName, 'Week 2');
+});
+
+test('termOccurrences never lets a shorter term sit inside a longer one', () => {
+  const terms = buildTermIndex({
+    local: [
+      { id: 'a', front: 'free energy', back: '' },
+      { id: 'b', front: 'Gibbs free energy', back: '' },
+    ],
+    localReading: { id: 'r' },
+  });
+  const text = 'Gibbs free energy differs from free energy in general.';
+  const hits = termOccurrences(text, terms, []);
+  assert.deepEqual(
+    hits.map((hit) => text.slice(hit.start, hit.end)),
+    ['Gibbs free energy', 'free energy']
+  );
+});
+
+test('termOccurrences caps runaway terms per scope', () => {
+  const text = Array.from({ length: 40 }, () => 'ion').join(' ');
+  const terms = buildTermIndex({ local: [{ id: 'a', front: 'ion', back: '' }], localReading: { id: 'r' } });
+  assert.equal(termOccurrences(text, terms, [], { maxPerTerm: 5 }).length, 5);
+});
+
+/* ---------------- card search ---------------- */
+
+const cards = [
+  { id: '1', front: 'Social contract', back: 'Locke and Rousseau: legitimacy rests on consent.', source: 'p. 4', tags: [] },
+  { id: '2', front: 'Sovereignty', back: 'Supreme authority within a territory.', source: 'p. 9', tags: ['auto'] },
+  { id: '3', front: 'Régime', back: 'A system of government.', source: '', tags: ['vocab'] },
+];
+
+test('filterCards requires every word, in any order, in any field', () => {
+  assert.deepEqual(filterCards(cards, 'contract locke').cards.map((card) => card.id), ['1']);
+  assert.deepEqual(filterCards(cards, 'LOCKE contract').cards.map((card) => card.id), ['1']);
+  assert.deepEqual(filterCards(cards, 'authority').cards.map((card) => card.id), ['2']);
+  assert.deepEqual(filterCards(cards, 'vocab').cards.map((card) => card.id), ['3'], 'tags are searchable');
+  assert.deepEqual(filterCards(cards, 'p. 9').cards.map((card) => card.id), ['2'], 'so is the source');
+  assert.deepEqual(filterCards(cards, 'contract authority').cards, [], 'words must all be on one card');
+});
+
+test('filterCards ignores accents and is inactive on an empty query', () => {
+  assert.deepEqual(filterCards(cards, 'regime').cards.map((card) => card.id), ['3']);
+  const idle = filterCards(cards, '   ');
+  assert.equal(idle.active, false);
+  assert.equal(idle.cards.length, 3);
+  assert.equal(filterCards(null, 'x').total, 0);
+});
+
+test('markSegments wraps each matched word and leaves the rest intact', () => {
+  const segments = markSegments('Locke and Rousseau on consent', tokenize('locke consent'));
+  assert.equal(segments.map((segment) => segment.text).join(''), 'Locke and Rousseau on consent');
+  assert.deepEqual(
+    segments.filter((segment) => segment.hit).map((segment) => segment.text),
+    ['Locke', 'consent']
+  );
+  assert.deepEqual(markSegments('plain', []), [{ text: 'plain', hit: false }]);
+});
+
+test('markSegments falls back to unmarked text when folding would shift offsets', () => {
+  // The combining mark is stripped by folding, so offsets no longer line up.
+  const segments = markSegments('Régime', tokenize('regime'));
+  assert.deepEqual(segments, [{ text: 'Régime', hit: false }]);
+});

@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  readSidecar,
+  writeSidecar,
+  sidecarPathFor,
+  emptySidecar,
+  SIDECAR_VERSION,
+} from '../electron/lib/sidecar.js';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'marginalia-sidecar-'));
+const docPath = path.join(tmp, 'paper.pdf');
+fs.writeFileSync(docPath, 'pretend pdf');
+
+test('the sidecar sits beside the document', () => {
+  assert.equal(sidecarPathFor('/a/b/paper.pdf'), '/a/b/paper.pdf.annotations.json');
+});
+
+test('a document with no sidecar reads as an empty one', () => {
+  const data = readSidecar(path.join(tmp, 'never-annotated.pdf'));
+  assert.equal(data.version, SIDECAR_VERSION);
+  assert.deepEqual(data.annotations, []);
+  assert.deepEqual(data.flashcards, []);
+  assert.equal(data.summary.overview, null);
+});
+
+test('annotations, cards and summaries round-trip unchanged', async () => {
+  const data = emptySidecar(docPath);
+  data.document.contentHash = 'abc123';
+  data.annotations.push({
+    id: 'hl_1',
+    scope: 'page:3',
+    selector: { start: 10, end: 24, exact: 'synthetic a priori', prefix: 'the ', suffix: ' is' },
+    color: 'yellow',
+    note: 'compare with Hume',
+  });
+  data.flashcards.push({ id: 'fc_1', front: 'synthetic a priori', back: 'judgments that…', annotationId: 'hl_1' });
+  data.summary.overview = { text: '## In one paragraph\nKant argues…', model: 'test-model' };
+  data.summary.sections.push({ id: 'outline:0:1', title: 'Preface', text: 'A short preface.' });
+
+  await writeSidecar(docPath, data);
+  assert.ok(fs.existsSync(sidecarPathFor(docPath)));
+
+  const back = readSidecar(docPath);
+  assert.equal(back.annotations[0].selector.exact, 'synthetic a priori');
+  assert.equal(back.annotations[0].note, 'compare with Hume');
+  assert.equal(back.flashcards[0].annotationId, 'hl_1');
+  assert.match(back.summary.overview.text, /Kant argues/);
+  assert.equal(back.summary.sections[0].title, 'Preface');
+  assert.equal(back.document.contentHash, 'abc123');
+  assert.ok(back.updatedAt);
+});
+
+test('writes are atomic and leave no temp file behind', async () => {
+  await writeSidecar(docPath, readSidecar(docPath));
+  const leftovers = fs.readdirSync(tmp).filter((name) => name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('a corrupt sidecar is quarantined rather than losing the document', () => {
+  const broken = path.join(tmp, 'broken.pdf');
+  fs.writeFileSync(broken, 'x');
+  fs.writeFileSync(sidecarPathFor(broken), '{ this is not json ');
+
+  const data = readSidecar(broken);
+  assert.deepEqual(data.annotations, []);
+  assert.ok(data.recoveredFrom, 'should name the quarantined copy');
+
+  const quarantined = fs.readdirSync(tmp).filter((name) => name.includes('.corrupt-'));
+  assert.equal(quarantined.length, 1);
+  assert.match(fs.readFileSync(path.join(tmp, quarantined[0]), 'utf8'), /not json/);
+});
+
+test('sidecars missing newer collections are migrated, not rejected', () => {
+  const old = path.join(tmp, 'old.pdf');
+  fs.writeFileSync(old, 'x');
+  fs.writeFileSync(
+    sidecarPathFor(old),
+    JSON.stringify({ version: 0, annotations: [{ id: 'hl_old' }] })
+  );
+
+  const data = readSidecar(old);
+  assert.equal(data.version, SIDECAR_VERSION);
+  assert.equal(data.annotations.length, 1);
+  assert.deepEqual(data.flashcards, []);
+  assert.deepEqual(data.conversations, []);
+  assert.deepEqual(data.summary.sections, []);
+});
+
+test('concurrent saves queue instead of clobbering each other mid-write', async () => {
+  const doc = path.join(tmp, 'busy.pdf');
+  fs.writeFileSync(doc, 'x');
+
+  // Auto-study saves every few hundred ms while the page keeps growing; two
+  // writes must never interleave into the same temp file.
+  const saves = Array.from({ length: 12 }, (_, n) => {
+    const data = emptySidecar(doc);
+    data.flashcards = Array.from({ length: n + 1 }, (_, i) => ({ id: `fc${i}`, front: `t${i}`, back: 'b' }));
+    return writeSidecar(doc, data);
+  });
+  const results = await Promise.all(saves);
+
+  assert.equal(results.length, 12);
+  assert.deepEqual(
+    fs.readdirSync(tmp).filter((name) => name.startsWith('busy.pdf') && name.endsWith('.tmp')),
+    [],
+    'no temp file survives'
+  );
+  const final = readSidecar(doc);
+  assert.equal(final.flashcards.length, 12, 'the last write wins, whole');
+});

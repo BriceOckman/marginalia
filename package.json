@@ -1,0 +1,48 @@
+{
+  "name": "marginalia",
+  "productName": "Marginalia",
+  "version": "0.1.0",
+  "description": "Read, annotate, and build flashcards from PDFs, HTML, and DOCX. Annotations are saved next to your files.",
+  "main": "electron/main.js",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "dev": "node scripts/build.mjs --watch",
+    "test": "node --test \"test/*.test.mjs\"",
+    "dist": "npm run build && electron-builder",
+    "test:browser": "node test/harness/run.mjs"
+  },
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "adm-zip": "^0.6.1",
+    "dompurify": "^3.4.15",
+    "mammoth": "^1.12.3",
+    "pdfjs-dist": "^6.3.289",
+    "sql.js": "^1.14.2",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "electron": "^44.3.0",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.56.0"
+  },
+  "build": {
+    "appId": "com.marginalia.app",
+    "files": [
+      "electron/**/*",
+      "build/**/*",
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg"
+      ]
+    }
+  }
+}

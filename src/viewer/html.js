@@ -1,0 +1,142 @@
+import DOMPurify from 'dompurify';
+import { buildIndex } from '../anchor/text.js';
+import { el } from '../util.js';
+
+const SCOPE = 'body';
+
+/**
+ * Renders sanitized HTML (a web page, or a DOCX converted by mammoth) as a
+ * single scrolling document. There is one anchoring scope for the whole body.
+ */
+export function mountHtml(scroll, doc) {
+  const clean = DOMPurify.sanitize(doc.html ?? '', {
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'link', 'base'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'srcset', 'style'],
+    ALLOW_DATA_ATTR: false,
+    WHOLE_DOCUMENT: true,
+    RETURN_DOM_FRAGMENT: false,
+  });
+
+  const content = el('div', { class: 'doc-content', html: clean });
+  const hlLayer = el('div', { class: 'highlight-layer', 'data-anchor-skip': true });
+  const wrap = el('div', { class: 'html-wrap' }, hlLayer, content);
+
+  scroll.replaceChildren();
+  scroll.append(wrap);
+
+  // External links must not navigate the app away from itself.
+  for (const link of content.querySelectorAll('a[href]')) {
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noreferrer noopener');
+  }
+
+  let index = null;
+  let fontScale = 1;
+
+  function getIndex() {
+    if (!index) index = buildIndex(content);
+    return index;
+  }
+
+  /** Headings become sections; their ranges are offsets into the body text. */
+  function getSections() {
+    const idx = getIndex();
+    const headings = Array.from(content.querySelectorAll('h1, h2, h3'));
+    const marks = [];
+
+    for (const heading of headings) {
+      const title = heading.textContent.trim();
+      if (!title) continue;
+      const first = idx.nodes.find((entry) => heading.contains(entry.node));
+      if (!first) continue;
+      marks.push({ title, start: first.start, level: Number(heading.tagName[1]), el: heading });
+    }
+
+    if (marks.length === 0) {
+      // No headings: fall back to even slices so per-section summaries still work.
+      const total = idx.text.length;
+      const count = Math.min(8, Math.max(1, Math.round(total / 6000)));
+      const size = Math.ceil(total / count);
+      return Array.from({ length: count }, (_, i) => ({
+        id: `chunk:${i}`,
+        title: `Part ${i + 1} of ${count}`,
+        scope: SCOPE,
+        start: i * size,
+        end: Math.min(total, (i + 1) * size),
+      }));
+    }
+
+    if (marks[0].start > 400) {
+      marks.unshift({ title: 'Opening', start: 0, level: 1, el: null });
+    }
+
+    return marks.map((mark, i) => ({
+      id: `heading:${i}:${mark.title.slice(0, 40)}`,
+      title: mark.title,
+      scope: SCOPE,
+      level: mark.level,
+      start: mark.start,
+      end: i + 1 < marks.length ? marks[i + 1].start : idx.text.length,
+      el: mark.el,
+    }));
+  }
+
+  return {
+    type: doc.docType,
+
+    listScopes: () => [SCOPE],
+
+    scopeParts() {
+      return { origin: wrap, layer: hlLayer, content };
+    },
+
+    scopeIndex() {
+      return getIndex();
+    },
+
+    invalidateIndex() {
+      index = null;
+    },
+
+    scopeForNode(node) {
+      const element = node instanceof Element ? node : node.parentElement;
+      return element && content.contains(element) ? SCOPE : null;
+    },
+
+    labelFor() {
+      return null;
+    },
+
+    async scrollToScope() {
+      /* single scope: handled by the caller scrolling to the highlight rect */
+    },
+
+    async getFullText() {
+      return getIndex().text;
+    },
+
+    async getSections() {
+      return getSections();
+    },
+
+    async getSectionText(section) {
+      return getIndex().text.slice(section.start, section.end);
+    },
+
+    async scopeText() {
+      return getIndex().text;
+    },
+
+    getZoom: () => fontScale,
+    async setZoom(next) {
+      fontScale = Math.min(2.2, Math.max(0.7, next));
+      content.style.fontSize = `${(17.5 * fontScale).toFixed(1)}px`;
+      index = null;
+      return fontScale;
+    },
+
+    destroy() {
+      scroll.replaceChildren();
+    },
+  };
+}

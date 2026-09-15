@@ -1,0 +1,264 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell, net } from 'electron';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { loadDocument, listSupported } from './lib/docs.js';
+import { getSettings, setSettings } from './lib/settings.js';
+import {
+  summarizeOverview,
+  summarizeSection,
+  explain,
+  suggestDefinition,
+  listModels,
+  extractStudyItems,
+  digestChunk,
+  overviewFromDigests,
+  generateQuizQuestions,
+  groupSimilarTerms,
+  mergeCards,
+} from './lib/ai.js';
+import { buildApkg } from './lib/anki.js';
+import { ocrPage, readCachedPage, terminateOcr } from './lib/ocr.js';
+import {
+  importDocument,
+  listLibrary,
+  removeEntry,
+  getEntry,
+  touch,
+  readEntrySidecar,
+  writeEntrySidecar,
+} from './lib/library.js';
+import {
+  listFolders,
+  createFolder,
+  renameFolder,
+  deleteFolder,
+  setFolderReadings,
+  foldersForReading,
+  aggregateFolder,
+  readDeck,
+  writeDeck,
+  clearDeck,
+  readFolderQuizzes,
+  writeFolderQuizzes,
+} from './lib/folders.js';
+import fs from 'node:fs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BUILD_DIR = path.join(__dirname, '..', 'build');
+
+/**
+ * Where the library lives. Running from source, it's `library/` in the project
+ * folder so it's easy to browse and back up. A packaged app can't write into
+ * its own bundle, so it falls back to the user-data directory.
+ */
+function libraryRoot() {
+  const root = app.isPackaged
+    ? path.join(app.getPath('userData'), 'library')
+    : path.join(__dirname, '..', 'library');
+  fs.mkdirSync(root, { recursive: true });
+  return root;
+}
+
+let mainWindow = null;
+
+// The renderer is served from a custom standard/secure scheme rather than file://
+// so that ES module workers (pdf.js) and normal fetch() both behave.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+]);
+
+// Explicit types: module scripts and workers are refused by Chromium unless the
+// response is served as JavaScript, and wasm streaming needs application/wasm.
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.wasm': 'application/wasm',
+  '.map': 'application/json',
+  '.bcmap': 'application/octet-stream',
+  '.pfb': 'application/octet-stream',
+  '.ttf': 'font/ttf',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+function registerAppProtocol() {
+  protocol.handle('app', async (request) => {
+    const url = new URL(request.url);
+    // app://bundle/<path>
+    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
+    const target = path.join(BUILD_DIR, rel);
+    // Refuse anything that escapes the build directory.
+    if (!target.startsWith(BUILD_DIR)) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const res = await net.fetch(pathToFileURL(target).toString());
+    const type = MIME[path.extname(target).toLowerCase()];
+    if (!type) return res;
+    const headers = new Headers(res.headers);
+    headers.set('Content-Type', type);
+    return new Response(res.body, { status: res.status, headers });
+  });
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 940,
+    minWidth: 900,
+    minHeight: 600,
+    backgroundColor: '#f6f5f2',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      // Chromium pauses timers and animation frames for a window it thinks
+      // nobody is looking at. This app is meant to keep working while
+      // minimised — auto-study runs for minutes — and a paused frame loop
+      // stalls pdf.js mid-render as well as our own painting.
+      backgroundThrottling: false,
+    },
+  });
+
+  mainWindow.loadURL('app://bundle/index.html');
+
+  // External links open in the real browser, never inside the app.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(() => {
+  registerAppProtocol();
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('will-quit', () => {
+  terminateOcr().catch(() => {});
+});
+
+/* ------------------------------------------------------------------ */
+/* IPC                                                                 */
+/* ------------------------------------------------------------------ */
+
+/** Wrap a handler so renderer-side callers get {ok,data} | {ok:false,error} instead of raw throws. */
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (_event, ...args) => {
+    try {
+      return { ok: true, data: await fn(...args) };
+    } catch (err) {
+      console.error(`[ipc:${channel}]`, err);
+      return { ok: false, error: err?.message ?? String(err) };
+    }
+  });
+}
+
+handle('dialog:openDocument', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [{ name: 'Documents', extensions: listSupported() }],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  return res.filePaths[0];
+});
+
+handle('dialog:saveFile', async ({ defaultName, extension, label }) => {
+  const res = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: defaultName,
+    filters: [{ name: label ?? 'File', extensions: [extension] }],
+  });
+  return res.canceled ? null : res.filePath;
+});
+
+/* ---- library: every document is a copy inside library/<id>/ ---- */
+
+handle('library:import', (sourcePath) => importDocument(libraryRoot(), sourcePath));
+handle('library:list', () => listLibrary(libraryRoot()));
+handle('library:remove', (id) => removeEntry(libraryRoot(), id));
+handle('library:reveal', (id) => {
+  const { paths } = getEntry(libraryRoot(), id);
+  shell.showItemInFolder(paths.doc);
+  return true;
+});
+handle('library:root', () => libraryRoot());
+
+handle('doc:load', async (id) => {
+  const root = libraryRoot();
+  const { meta, paths } = getEntry(root, id);
+  touch(root, meta);
+  const doc = await loadDocument(paths.doc, { cacheDir: paths.cache });
+  return { ...doc, libraryId: id, importedFrom: meta.importedFrom };
+});
+
+handle('sidecar:read', (id) => readEntrySidecar(libraryRoot(), id));
+handle('sidecar:write', (id, data) => writeEntrySidecar(libraryRoot(), id, data));
+
+handle('settings:get', () => getSettings());
+handle('settings:set', (patch) => setSettings(patch));
+
+
+handle('ai:overview', (payload) => summarizeOverview(payload));
+handle('ai:section', (payload) => summarizeSection(payload));
+handle('ai:explain', (payload) => explain(payload));
+handle('ai:define', (payload) => suggestDefinition(payload));
+handle('ai:models', () => listModels());
+handle('ai:study', (payload) => extractStudyItems(payload));
+handle('ai:digest', (payload) => digestChunk(payload));
+handle('ai:overviewFrom', (payload) => overviewFromDigests(payload));
+handle('ai:quiz', (payload) => generateQuizQuestions(payload));
+handle('ai:groupTerms', (payload) => groupSimilarTerms(payload));
+handle('ai:mergeCards', (payload) => mergeCards(payload));
+
+/* ---- folders: named sets of readings; they own no files ---- */
+
+handle('folders:list', () => listFolders(libraryRoot()));
+handle('folders:create', (name) => createFolder(libraryRoot(), name));
+handle('folders:rename', (id, name) => renameFolder(libraryRoot(), id, name));
+handle('folders:delete', (id) => deleteFolder(libraryRoot(), id));
+handle('folders:setReadings', (id, readingIds) => setFolderReadings(libraryRoot(), id, readingIds));
+handle('folders:forReading', (readingId) => foldersForReading(libraryRoot(), readingId));
+handle('folders:aggregate', (id) => aggregateFolder(libraryRoot(), id));
+handle('folders:deckRead', (id) => readDeck(libraryRoot(), id));
+handle('folders:deckWrite', (id, deck) => writeDeck(libraryRoot(), id, deck));
+handle('folders:deckClear', (id) => clearDeck(libraryRoot(), id));
+handle('folders:quizzesRead', (id) => readFolderQuizzes(libraryRoot(), id));
+handle('folders:quizzesWrite', (id, quizzes) => writeFolderQuizzes(libraryRoot(), id, quizzes));
+
+handle('anki:export', (payload) => buildApkg(payload));
+handle('ocr:page', (payload) => {
+  // OCR results live with the document they belong to.
+  const { paths } = getEntry(libraryRoot(), payload.libraryId);
+  return ocrPage(payload, { cacheDir: paths.ocr });
+});
+
+// Cache-only: lets the renderer skip rasterising and encoding a page it has
+// already had recognized, which is most pages most of the time.
+handle('ocr:cached', (payload) => {
+  const { paths } = getEntry(libraryRoot(), payload.libraryId);
+  return readCachedPage(payload, { cacheDir: paths.ocr });
+});
+
+handle('shell:showItem', (filePath) => {
+  shell.showItemInFolder(filePath);
+  return true;
+});

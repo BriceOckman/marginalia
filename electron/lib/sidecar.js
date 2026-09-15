@@ -1,0 +1,111 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const SIDECAR_VERSION = 1;
+
+/** mypaper.pdf -> mypaper.pdf.annotations.json, right beside the original. */
+export function sidecarPathFor(filePath) {
+  return `${filePath}.annotations.json`;
+}
+
+export function emptySidecar(filePath = '') {
+  const now = new Date().toISOString();
+  return {
+    version: SIDECAR_VERSION,
+    document: {
+      name: filePath ? path.basename(filePath) : '',
+      contentHash: null,
+      docType: null,
+    },
+    createdAt: now,
+    updatedAt: now,
+    summary: { overview: null, sections: [] },
+    annotations: [],
+    flashcards: [],
+    conversations: [],
+    quizzes: [],
+    autoStudy: {},
+    // Per-reading study preferences; unset fields fall back to Settings.
+    studyOptions: {},
+  };
+}
+
+/** Bring older sidecars forward and guarantee every collection exists. */
+function migrate(data, filePath) {
+  const base = emptySidecar(filePath);
+  if (!data || typeof data !== 'object') return base;
+
+  const merged = {
+    ...base,
+    ...data,
+    document: { ...base.document, ...(data.document ?? {}) },
+    summary: { ...base.summary, ...(data.summary ?? {}) },
+  };
+
+  merged.version = SIDECAR_VERSION;
+  merged.annotations = Array.isArray(merged.annotations) ? merged.annotations : [];
+  merged.flashcards = Array.isArray(merged.flashcards) ? merged.flashcards : [];
+  merged.conversations = Array.isArray(merged.conversations) ? merged.conversations : [];
+  merged.summary.sections = Array.isArray(merged.summary.sections) ? merged.summary.sections : [];
+  merged.autoStudy = merged.autoStudy && typeof merged.autoStudy === 'object' ? merged.autoStudy : {};
+  merged.quizzes = Array.isArray(merged.quizzes) ? merged.quizzes : [];
+  merged.studyOptions =
+    merged.studyOptions && typeof merged.studyOptions === 'object' && !Array.isArray(merged.studyOptions)
+      ? merged.studyOptions
+      : {};
+
+  return merged;
+}
+
+export function readSidecar(filePath, sidecar = sidecarPathFor(filePath)) {
+  if (!fs.existsSync(sidecar)) return emptySidecar(filePath);
+  try {
+    return migrate(JSON.parse(fs.readFileSync(sidecar, 'utf8')), filePath);
+  } catch (err) {
+    // Never lose a user's work to a parse error: park the bad file and start clean.
+    const backup = `${sidecar}.corrupt-${Date.now()}`;
+    try {
+      fs.copyFileSync(sidecar, backup);
+    } catch {
+      /* best effort */
+    }
+    const fresh = emptySidecar(filePath);
+    fresh.recoveredFrom = path.basename(backup);
+    fresh.recoveryError = err.message;
+    return fresh;
+  }
+}
+
+/**
+ * Atomic write: a crash mid-save leaves either the old file or the new one,
+ * never a truncated one.
+ *
+ * Asynchronous, because this runs in the main process on a file that grows
+ * with every card: a synchronous write of a megabyte of JSON blocks the whole
+ * window, and auto-study saves every few hundred milliseconds. Writes to one
+ * file are queued so two saves can never interleave into the same temp file.
+ */
+const writeQueues = new Map();
+
+export async function writeSidecar(filePath, data, sidecar = sidecarPathFor(filePath)) {
+  const payload = migrate(data, filePath);
+  payload.updatedAt = new Date().toISOString();
+  const json = JSON.stringify(payload, null, 2);
+
+  const previous = writeQueues.get(sidecar) ?? Promise.resolve();
+  const write = previous
+    .catch(() => {})
+    .then(async () => {
+      const tmp = `${sidecar}.tmp`;
+      await fs.promises.writeFile(tmp, json, 'utf8');
+      await fs.promises.rename(tmp, sidecar);
+    });
+
+  writeQueues.set(sidecar, write);
+  try {
+    await write;
+  } finally {
+    if (writeQueues.get(sidecar) === write) writeQueues.delete(sidecar);
+  }
+  return { path: sidecar, updatedAt: payload.updatedAt };
+}

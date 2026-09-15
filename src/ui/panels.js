@@ -1,0 +1,849 @@
+import {
+  state,
+  studyFailures,
+  updateAnnotation,
+  removeAnnotation,
+  updateFlashcard,
+  removeFlashcard,
+  getCardsPerPage,
+  setCardsPerPage,
+  getSectionSummary,
+  getConversation,
+} from '../store.js';
+import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
+import { filterCards, markSegments } from '../cardsearch.js';
+import { CARD_CHOICES, labelForCards, describeCards, resolveCards, isOverridden } from '../cardcount.js';
+
+const COLOR_VAR = {
+  yellow: 'var(--hl-yellow-solid)',
+  green: 'var(--hl-green-solid)',
+  blue: 'var(--hl-blue-solid)',
+  pink: 'var(--hl-pink-solid)',
+  purple: 'var(--hl-purple-solid)',
+};
+
+function emptyState(title, body) {
+  return el('div', { class: 'empty' }, el('strong', { text: title }), body);
+}
+
+/* ------------------------------------------------------------------ */
+/* Notes                                                               */
+/* ------------------------------------------------------------------ */
+
+export function renderNotes(host, app) {
+  const annotations = [...(state.sidecar?.annotations ?? [])].sort(compareAnnotations);
+  host.replaceChildren();
+
+  host.append(studyHeader(app));
+  const failures = studyFailures();
+  if (failures.length > 0) host.append(studyFailureNotice(failures, app));
+
+  if (annotations.length === 0) {
+    host.append(
+      emptyState(
+        'No highlights yet',
+        'Select any text in the document to highlight it, attach a note, or turn it into a flashcard.'
+      )
+    );
+    return;
+  }
+
+  for (const annotation of annotations) {
+    host.append(noteCard(annotation, app));
+  }
+}
+
+/** Coverage, controls, and the colour legend for the auto-study pass. */
+function studyHeader(app) {
+  const ledger = state.sidecar?.autoStudy ?? {};
+  const entries = Object.values(ledger);
+  const done = entries.filter((entry) => !entry.error).length;
+  const unit = app.viewer?.type === 'pdf' ? 'page' : 'section';
+  const total = app.viewer?.type === 'pdf' ? app.viewer.pageCount : (app.sections?.length ?? 0);
+
+  let coverage;
+  if (done === 0) coverage = 'not auto-studied yet';
+  else if (total) coverage = `auto-studied ${done} of ${total} ${unit}s`;
+  else coverage = `auto-studied ${done} ${unit}${done === 1 ? '' : 's'}`;
+
+  const deferred = app.autoStudy?.deferredCount?.() ?? 0;
+
+  const controls = el(
+    'div',
+    { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;' },
+    el('span', { class: 'tag vocab', text: 'vocab' }),
+    el('span', { class: 'tag fact', text: 'fact' }),
+    el('span', { style: 'font-size:11px;color:var(--text-faint);', text: coverage }),
+    el('div', { style: 'flex:1' }),
+    app.autoStudy?.isRunning()
+      ? el('button', {
+          class: 'btn',
+          text: 'Stop studying',
+          title: 'Finish the page in flight, then stop',
+          onclick: () => app.stopStudy(),
+        })
+      : el('button', {
+          class: 'btn',
+          text: done ? 'Study the rest' : 'Study document',
+          title: 'Highlight vocabulary (blue, with cards) and key facts (yellow) on every unstudied page',
+          onclick: () => app.studyDocument(),
+        }),
+    deferred > 0 && !app.autoStudy?.isRunning()
+      ? el('button', {
+          class: 'link-btn',
+          text: `Resume (${deferred})`,
+          title: 'Continue with the pages left over when the last run stopped',
+          onclick: () => app.resumeStudy(),
+        })
+      : null,
+    done
+      ? el('button', {
+          class: 'link-btn',
+          text: 'Study again',
+          title: 'Run the study pass again on every page; existing highlights and cards are kept',
+          onclick: () => app.studyAgain(),
+        })
+      : null
+  );
+
+  return el('div', { style: 'margin-bottom:12px;' }, controls, cardCountPicker(app));
+}
+
+/**
+ * How many question cards a page should get. Changing it here applies to the
+ * open reading only, and takes effect on the next page studied — so raising it
+ * and pressing Retry is how you get more cards on a page you already have.
+ */
+export function cardCountPicker(app) {
+  const override = getCardsPerPage();
+  const fallback = app.settings?.autoStudyMaxCards;
+  const current = resolveCards({ override, fallback });
+
+  const select = el('select', { class: 'card-count-select', 'aria-label': 'Question cards per page' });
+  for (const count of CARD_CHOICES) {
+    select.append(el('option', { value: String(count), text: labelForCards(count), selected: count === current }));
+  }
+  select.addEventListener('change', () => {
+    setCardsPerPage(Number(select.value));
+    app.render();
+  });
+
+  return el(
+    'div',
+    { class: 'card-count-row' },
+    el('label', { class: 'card-count-label', text: 'Question cards per page' }),
+    select,
+    isOverridden({ override, fallback })
+      ? el('button', {
+          class: 'link-btn',
+          text: 'Use default',
+          title: 'Follow the Settings default again for this reading',
+          onclick: () => {
+            setCardsPerPage(null);
+            app.render();
+          },
+        })
+      : null,
+    el('div', { class: 'card-count-hint', text: describeCards({ override, fallback }) })
+  );
+}
+
+/**
+ * Failures used to reach only the developer console. They are recorded in the
+ * sidecar now, so the reader can see which pages were missed and why.
+ */
+function studyFailureNotice(failures, app) {
+  const list = el('div', { style: 'display:flex;flex-direction:column;gap:4px;margin:6px 0 10px;' });
+  for (const failure of failures.slice(0, 6)) {
+    list.append(
+      el(
+        'div',
+        { style: 'font-size:11.5px;line-height:1.45;color:var(--text-dim);' },
+        el('strong', { text: failure.label ?? failure.key }),
+        ' — ',
+        truncate(failure.error, 180)
+      )
+    );
+  }
+  if (failures.length > 6) {
+    list.append(
+      el('div', {
+        style: 'font-size:11px;color:var(--text-faint);',
+        text: `…and ${failures.length - 6} more.`,
+      })
+    );
+  }
+
+  return el(
+    'div',
+    { class: 'study-failures' },
+    el(
+      'div',
+      { style: 'display:flex;align-items:center;gap:8px;' },
+      el('strong', {
+        style: 'font-size:12px;',
+        text: `${failures.length} ${app.viewer?.type === 'pdf' ? 'page' : 'section'}${failures.length === 1 ? '' : 's'} could not be studied`,
+      }),
+      el('div', { style: 'flex:1' }),
+      el('button', { class: 'link-btn', text: 'Retry', onclick: () => app.retryFailedStudy() })
+    ),
+    list,
+    el('div', {
+      style: 'font-size:11px;color:var(--text-faint);',
+      text: 'If the same pages keep failing, the model is usually the cause — very small models struggle to return valid JSON. Try a larger one in Settings.',
+    })
+  );
+}
+
+function compareAnnotations(a, b) {
+  const pageA = Number(String(a.scope).split(':')[1] ?? 0);
+  const pageB = Number(String(b.scope).split(':')[1] ?? 0);
+  if (pageA !== pageB) return pageA - pageB;
+  return (a.selector?.start ?? 0) - (b.selector?.start ?? 0);
+}
+
+function noteCard(annotation, app) {
+  const status = app.highlighter?.statusOf(annotation.id);
+  const isActive = state.activeAnnotationId === annotation.id;
+
+  const swatch = el('div', { class: 'anno-swatch' });
+  swatch.style.background = COLOR_VAR[annotation.color] ?? COLOR_VAR.yellow;
+
+  const quote = el('p', {
+    class: 'anno-quote is-clamped',
+    text: truncate(annotation.selector?.exact ?? '', 600),
+  });
+
+  const card = el(
+    'div',
+    {
+      class: `anno${isActive ? ' is-active' : ''}`,
+      onclick: () => app.focusAnnotation(annotation.id),
+    },
+    swatch,
+    quote
+  );
+
+  if (annotation.note?.trim()) {
+    card.append(el('div', { class: 'anno-note', text: annotation.note }));
+  }
+
+  const meta = el('div', { class: 'anno-meta' });
+  for (const tag of annotation.tags ?? []) {
+    if (tag === 'vocab' || tag === 'fact') meta.append(el('span', { class: `tag ${tag}`, text: tag }));
+  }
+  if (annotation.pageLabel) meta.append(el('span', { text: annotation.pageLabel }));
+  meta.append(el('span', { text: relativeTime(annotation.createdAt) }));
+  if (status === 'missing') {
+    meta.append(
+      el('span', {
+        class: 'stale',
+        text: 'not found',
+        title: 'This passage could not be located in the current version of the document.',
+      })
+    );
+  } else if (status === 'fuzzy') {
+    meta.append(
+      el('span', { class: 'stale', text: 'approximate', title: 'Re-anchored by text match.' })
+    );
+  }
+
+  const actions = el('div', { class: 'anno-actions' });
+  actions.append(
+    linkButton(annotation.note ? 'Edit note' : 'Note', (event) => {
+      event.stopPropagation();
+      openNoteEditor(card, annotation, app);
+    }),
+    linkButton('Card', (event) => {
+      event.stopPropagation();
+      app.createCardFromAnnotation(annotation.id);
+    }),
+    linkButton('Ask', (event) => {
+      event.stopPropagation();
+      app.askAbout(annotation.id);
+    }),
+    linkButton('Delete', (event) => {
+      event.stopPropagation();
+      removeAnnotation(annotation.id);
+    }, 'danger')
+  );
+  meta.append(actions);
+  card.append(meta);
+
+  return card;
+}
+
+function linkButton(label, onClick, extra = '') {
+  return el('button', { class: `link-btn ${extra}`, text: label, onclick: onClick });
+}
+
+function openNoteEditor(card, annotation, app) {
+  const existing = card.querySelector('.note-editor');
+  if (existing) {
+    existing.remove();
+    return;
+  }
+  const textarea = el('textarea', { rows: 3, placeholder: 'Your note…' });
+  textarea.value = annotation.note ?? '';
+  const editor = el(
+    'div',
+    { class: 'note-editor', style: 'margin-top:8px;padding-left:9px;' },
+    textarea,
+    el(
+      'div',
+      { style: 'display:flex;gap:6px;justify-content:flex-end;margin-top:6px;' },
+      el('button', {
+        class: 'btn',
+        text: 'Cancel',
+        onclick: (event) => {
+          event.stopPropagation();
+          editor.remove();
+        },
+      }),
+      el('button', {
+        class: 'btn btn-primary',
+        text: 'Save',
+        onclick: (event) => {
+          event.stopPropagation();
+          updateAnnotation(annotation.id, { note: textarea.value.trim() });
+          app.refreshHighlights();
+        },
+      })
+    )
+  );
+  editor.addEventListener('click', (event) => event.stopPropagation());
+  card.append(editor);
+  textarea.focus();
+}
+
+/* ------------------------------------------------------------------ */
+/* Flashcards                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A search box for a card list. Keeps focus and caret across re-renders by
+ * restoring them after the host is rebuilt.
+ */
+export function searchBox(value, onInput, { placeholder = 'Search cards', delay = 140 } = {}) {
+  const input = el('input', {
+    class: 'card-search',
+    type: 'search',
+    placeholder,
+    value: value ?? '',
+    'aria-label': placeholder,
+    spellcheck: 'false',
+  });
+
+  // Re-rendering a few hundred cards on every keystroke is what made typing
+  // here feel like the app had hung. One render per pause instead.
+  let timer = null;
+  const fire = (next) => {
+    clearTimeout(timer);
+    timer = null;
+    onInput(next);
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fire(input.value), delay);
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && input.value) {
+      event.preventDefault();
+      input.value = '';
+      fire('');
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      fire(input.value);
+    }
+  });
+  input.addEventListener('blur', () => {
+    if (timer) fire(input.value);
+  });
+  return input;
+}
+
+/** How many cards are built at once before a "show more" takes over. */
+export const CARD_PAGE_SIZE = 80;
+
+/** Restore focus to the search box after a re-render replaced it. */
+export function refocusSearch(host) {
+  const input = host.querySelector('.card-search');
+  if (input && document.activeElement !== input && host.dataset.searchFocused === 'true') {
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }
+}
+
+/** Text with the search tokens wrapped in <mark>. */
+export function markedText(text, tokens) {
+  return markSegments(text, tokens).map((segment) =>
+    segment.hit ? el('mark', { text: segment.text }) : document.createTextNode(segment.text)
+  );
+}
+
+export function renderCards(host, app) {
+  const all = state.sidecar?.flashcards ?? [];
+  const query = app.cardSearch ?? '';
+  const { cards, tokens, active } = filterCards(all, query);
+
+  host.dataset.searchFocused = String(host.contains(document.activeElement) && document.activeElement?.classList.contains('card-search'));
+  host.replaceChildren();
+
+  const header = el(
+    'div',
+    { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;' },
+    el('span', {
+      style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
+      text: active ? `${cards.length} of ${all.length} match` : `${all.length} card${all.length === 1 ? '' : 's'}`,
+    }),
+    searchBox(query, (value) => {
+      app.cardSearch = value;
+      app.cardLimit = CARD_PAGE_SIZE;
+      app.render();
+    }),
+    el('button', {
+      class: 'btn btn-primary',
+      text: '+ New card',
+      title: 'Create a blank card (⌘N)',
+      onclick: () => app.newCard(),
+    }),
+    el('button', {
+      class: 'btn',
+      text: 'Export to Anki',
+      disabled: all.length === 0,
+      onclick: () => app.exportAnki(),
+    })
+  );
+  host.append(header);
+  refocusSearch(host);
+
+  if (all.length === 0) {
+    host.append(
+      emptyState(
+        'No flashcards yet',
+        'Highlight a term or passage and choose “Card” to make one from the text, or use ' +
+          '“+ New card” to write one from scratch.'
+      )
+    );
+    return;
+  }
+
+  if (cards.length === 0) {
+    host.append(
+      emptyState('No cards match', `Nothing on any card contains “${query.trim()}”. Every word you type has to appear somewhere on the card.`)
+    );
+    return;
+  }
+
+  const limit = app.cardLimit ?? CARD_PAGE_SIZE;
+  for (const card of cards.slice(0, limit)) host.append(cardItem(card, app, tokens));
+
+  if (cards.length > limit) {
+    host.append(
+      el(
+        'div',
+        { style: 'display:flex;align-items:center;gap:8px;margin:4px 0 12px;' },
+        el('span', {
+          style: 'font-size:11.5px;color:var(--text-faint);',
+          text: `Showing ${limit} of ${cards.length}`,
+        }),
+        el('div', { style: 'flex:1' }),
+        el('button', {
+          class: 'btn',
+          text: `Show ${Math.min(CARD_PAGE_SIZE, cards.length - limit)} more`,
+          onclick: () => {
+            app.cardLimit = limit + CARD_PAGE_SIZE;
+            app.render();
+          },
+        })
+      )
+    );
+  }
+}
+
+function editableFace(card, field, placeholder, tokens = []) {
+  const node = el(
+    'div',
+    {
+      class: `card-text${card[field]?.trim() ? '' : ' is-empty'}`,
+      contenteditable: 'true',
+      spellcheck: 'true',
+      'data-placeholder': placeholder,
+    },
+    // Search matches are marked inline; editing reads textContent, so the
+    // marks never leak into what gets saved.
+    ...markedText(card[field] ?? '', tokens)
+  );
+
+  node.addEventListener('input', () => {
+    node.classList.toggle('is-empty', !node.textContent.trim());
+  });
+  node.addEventListener('blur', () => {
+    const value = node.textContent.trim();
+    if (value !== (card[field] ?? '')) updateFlashcard(card.id, { [field]: value });
+  });
+  node.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      node.blur();
+    }
+  });
+  return node;
+}
+
+const CARD_KINDS = new Set(['person', 'event', 'document', 'term', 'fact']);
+
+/** A small label for what kind of card this is, read from its tags. */
+export function kindChip(card) {
+  const kind = (card.tags ?? []).find((tag) => CARD_KINDS.has(tag));
+  return kind ? el('span', { class: `card-kind is-${kind}`, text: kind }) : null;
+}
+
+function cardItem(card, app, tokens = []) {
+  const backFace = editableFace(card, 'back', 'Write the definition, or use Draft back…', tokens);
+
+  const actions = el(
+    'div',
+    { class: 'card-actions' },
+    el('button', {
+      class: 'link-btn',
+      text: 'Draft back',
+      title: 'Ask the model to write the back of this card from the surrounding context',
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.textContent = 'Drafting…';
+        try {
+          const text = await app.draftCardBack(card);
+          if (text) {
+            backFace.textContent = text;
+            backFace.classList.remove('is-empty');
+            updateFlashcard(card.id, { back: text });
+          }
+        } finally {
+          button.disabled = false;
+          button.textContent = 'Draft back';
+        }
+      },
+    }),
+    card.annotationId
+      ? el('button', {
+          class: 'link-btn',
+          text: 'Show in text',
+          onclick: () => app.focusAnnotation(card.annotationId),
+        })
+      : null,
+    el('div', { style: 'flex:1' }),
+    kindChip(card),
+    card.source ? el('span', { style: 'font-size:11px;color:var(--text-faint);', text: card.source }) : null,
+    el('button', {
+      class: 'link-btn danger',
+      text: 'Delete',
+      onclick: () => removeFlashcard(card.id),
+    })
+  );
+
+  return el(
+    'div',
+    { class: 'card-item', 'data-id': card.id },
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: 'Front' }),
+      editableFace(card, 'front', 'Front of the card', tokens)
+    ),
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: 'Back' }),
+      backFace
+    ),
+    actions
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Summary                                                             */
+/* ------------------------------------------------------------------ */
+
+export function renderSummary(host, app) {
+  host.replaceChildren();
+  const overview = state.sidecar?.summary?.overview;
+
+  const head = el(
+    'div',
+    { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;' },
+    el('span', {
+      style: 'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;',
+      text: 'Overview',
+    }),
+    el('div', { style: 'flex:1' }),
+    el('button', {
+      class: 'link-btn',
+      text: overview ? 'Regenerate' : 'Generate',
+      onclick: () => app.generateOverview({ force: true }),
+    })
+  );
+  host.append(head);
+
+  if (app.pending.overview) {
+    const progress = app.pending.overviewProgress;
+    host.append(
+      el(
+        'div',
+        { style: 'padding:6px 0 18px;' },
+        thinkingIndicator(
+          progress ? `Reading the document (${progress.done} of ${progress.total} excerpts)` : 'Reading the document'
+        )
+      )
+    );
+  } else if (overview) {
+    host.append(el('div', { class: 'summary-body', html: renderMarkdown(overview.text) }));
+    const provenance = [overview.model ?? 'model', relativeTime(overview.createdAt)];
+    if (overview.coverage) provenance.push(`from ${overview.coverage.chunks} excerpts · ${overview.coverage.range}`);
+    host.append(
+      el('div', {
+        style: 'font-size:11px;color:var(--text-faint);margin:10px 0 20px;',
+        text: provenance.join(' · '),
+      })
+    );
+  } else {
+    host.append(
+      el('div', { class: 'empty', style: 'padding:18px 0 24px;text-align:left;' },
+        app.settings?.hasApiKey
+          ? 'No summary yet. Generate one, or turn on automatic summaries in Settings.'
+          : 'Add an OpenRouter API key in Settings to generate summaries.')
+    );
+  }
+
+  host.append(
+    el('div', {
+      style:
+        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:4px 0 10px;',
+      text: 'Sections',
+    })
+  );
+
+  const sections = app.sections ?? [];
+  if (sections.length === 0) {
+    host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'Loading sections…'));
+    return;
+  }
+
+  for (const section of sections) host.append(sectionItem(section, app));
+}
+
+function sectionItem(section, app) {
+  const stored = getSectionSummary(section.id);
+  const body = el('div', { class: 'section-body' });
+  const wrap = el('div', { class: 'section-item' });
+
+  const caret = el('span', { style: 'color:var(--text-faint);font-size:11px;', text: stored ? '▾' : '▸' });
+  let open = Boolean(stored);
+
+  const draw = () => {
+    body.replaceChildren();
+    if (!open) {
+      body.hidden = true;
+      caret.textContent = '▸';
+      return;
+    }
+    body.hidden = false;
+    caret.textContent = '▾';
+
+    if (app.pending.sections.has(section.id)) {
+      body.append(thinkingIndicator('Summarizing'));
+      return;
+    }
+    const current = getSectionSummary(section.id);
+    if (current) {
+      body.append(el('div', { class: 'summary-body', html: renderMarkdown(current.text) }));
+      body.append(
+        el(
+          'div',
+          { style: 'display:flex;gap:8px;margin-top:8px;' },
+          el('button', {
+            class: 'link-btn',
+            text: 'Regenerate',
+            onclick: async (event) => {
+              event.stopPropagation();
+              await app.generateSection(section, { force: true });
+            },
+          }),
+          section.scope
+            ? el('button', {
+                class: 'link-btn',
+                text: 'Go to section',
+                onclick: (event) => {
+                  event.stopPropagation();
+                  app.goToSection(section);
+                },
+              })
+            : null
+        )
+      );
+    } else {
+      body.append(
+        el('button', {
+          class: 'btn',
+          text: 'Summarize this section',
+          onclick: async (event) => {
+            event.stopPropagation();
+            await app.generateSection(section);
+          },
+        })
+      );
+    }
+  };
+
+  const head = el(
+    'div',
+    {
+      class: 'section-head',
+      onclick: () => {
+        open = !open;
+        draw();
+      },
+    },
+    caret,
+    el('span', { class: 'section-title', text: section.title, title: section.title })
+  );
+
+  wrap.append(head, body);
+  draw();
+  return wrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ask                                                                 */
+/* ------------------------------------------------------------------ */
+
+export function renderAsk(host, app) {
+  host.replaceChildren();
+  const key = app.activeConversationKey;
+  const conversation = key ? getConversation(key) : null;
+
+  const conversations = state.sidecar?.conversations ?? [];
+
+  if (!conversation) {
+    host.append(
+      el(
+        'div',
+        { style: 'margin-bottom:14px;' },
+        el('div', {
+          style: 'font-size:12px;color:var(--text-dim);line-height:1.6;margin-bottom:10px;',
+          text:
+            'Ask about the document as a whole, or highlight a passage and choose “Explain” to ask about just that part.',
+        }),
+        composer(app, null)
+      )
+    );
+
+    if (conversations.length > 0) {
+      host.append(
+        el('div', {
+          style:
+            'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:20px 0 8px;',
+          text: 'Earlier questions',
+        })
+      );
+      for (const item of [...conversations].reverse()) {
+        host.append(
+          el(
+            'div',
+            {
+              class: 'anno',
+              onclick: () => {
+                app.activeConversationKey = item.key;
+                app.render();
+              },
+            },
+            el('p', {
+              class: 'anno-quote is-clamped',
+              text: truncate(item.passage || item.messages[0]?.content || 'Question', 160),
+            }),
+            el('div', {
+              class: 'anno-meta',
+              text: `${item.messages.length} message${item.messages.length === 1 ? '' : 's'} · ${relativeTime(item.updatedAt)}`,
+            })
+          )
+        );
+      }
+    }
+    return;
+  }
+
+  host.append(
+    el(
+      'div',
+      { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;' },
+      el('button', {
+        class: 'link-btn',
+        text: '← All questions',
+        onclick: () => {
+          app.activeConversationKey = null;
+          app.render();
+        },
+      }),
+      el('div', { style: 'flex:1' }),
+      conversation.annotationId
+        ? el('button', {
+            class: 'link-btn',
+            text: 'Show in text',
+            onclick: () => app.focusAnnotation(conversation.annotationId),
+          })
+        : null
+    )
+  );
+
+  if (conversation.passage) {
+    host.append(el('div', { class: 'msg-quote', text: truncate(conversation.passage, 420) }));
+  }
+
+  const thread = el('div', { class: 'chat-scroll' });
+  for (const message of conversation.messages) {
+    thread.append(
+      message.role === 'user'
+        ? el('div', { class: 'msg user', text: message.content })
+        : el('div', { class: 'msg assistant', html: renderMarkdown(message.content) })
+    );
+  }
+  if (app.pending.chat) {
+    thread.append(el('div', { class: 'msg assistant' }, thinkingIndicator('Thinking')));
+  }
+  host.append(thread);
+  host.append(composer(app, conversation));
+
+  requestAnimationFrame(() => {
+    host.scrollTop = host.scrollHeight;
+  });
+}
+
+function composer(app, conversation) {
+  const textarea = el('textarea', {
+    rows: 2,
+    placeholder: conversation ? 'Ask a follow-up…' : 'Ask a question about this document…',
+  });
+
+  const send = () => {
+    const question = textarea.value.trim();
+    if (!question) return;
+    textarea.value = '';
+    app.ask(question, conversation);
+  };
+
+  textarea.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      send();
+    }
+  });
+
+  return el(
+    'div',
+    { class: 'composer' },
+    textarea,
+    el('button', { class: 'btn btn-primary', text: 'Ask', onclick: send })
+  );
+}

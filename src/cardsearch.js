@@ -1,0 +1,83 @@
+/**
+ * Keyword search over flashcards. Every word you type has to appear somewhere
+ * on the card — front, back, source or tags — in any order, ignoring case
+ * and accents. "contract locke" finds a card whose front is "Social contract"
+ * and whose back mentions Locke.
+ *
+ * Pure; unit-tested.
+ */
+
+export function fold(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '');
+}
+
+export function tokenize(query) {
+  return fold(query)
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter(Boolean);
+}
+
+function haystack(card) {
+  return fold(
+    [card.front, card.back, card.source, ...(card.tags ?? []), card.readingName].filter(Boolean).join(' \n ')
+  );
+}
+
+export function cardMatches(card, tokens) {
+  if (tokens.length === 0) return true;
+  const text = haystack(card);
+  return tokens.every((token) => text.includes(token));
+}
+
+/**
+ * @returns {{ cards: Array, tokens: string[], total: number, active: boolean }}
+ */
+export function filterCards(cards, query) {
+  const tokens = tokenize(query);
+  const all = cards ?? [];
+  if (tokens.length === 0) return { cards: all, tokens, total: all.length, active: false };
+  return { cards: all.filter((card) => cardMatches(card, tokens)), tokens, total: all.length, active: true };
+}
+
+/**
+ * Split text into segments so the UI can wrap the matching parts in <mark>.
+ * Works on the folded text so accents don't shift the offsets: the segments
+ * are cut from the original string using the same indices, which holds
+ * because folding never changes string length for the characters it touches
+ * except by removing combining marks — so a fallback to the original is used
+ * whenever lengths disagree.
+ *
+ * @returns {Array<{text:string, hit:boolean}>}
+ */
+export function markSegments(text, tokens) {
+  const source = String(text ?? '');
+  if (!source || tokens.length === 0) return [{ text: source, hit: false }];
+
+  const folded = fold(source);
+  if (folded.length !== source.length) return [{ text: source, hit: false }];
+
+  const flags = new Array(source.length).fill(false);
+  for (const token of tokens) {
+    let from = 0;
+    while (from <= folded.length - token.length) {
+      const at = folded.indexOf(token, from);
+      if (at === -1) break;
+      for (let i = at; i < at + token.length; i += 1) flags[i] = true;
+      from = at + Math.max(1, token.length);
+    }
+  }
+
+  const segments = [];
+  let start = 0;
+  for (let i = 1; i <= source.length; i += 1) {
+    if (i === source.length || flags[i] !== flags[start]) {
+      segments.push({ text: source.slice(start, i), hit: flags[start] });
+      start = i;
+    }
+  }
+  return segments;
+}

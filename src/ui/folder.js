@@ -1,0 +1,747 @@
+/**
+ * The folder screen: one class's readings, with their notes, a consolidated
+ * flashcard deck, and a quiz that can span any subset of them.
+ *
+ * Everything here reads from an aggregate of the member readings' sidecars and
+ * never writes back into them. The only thing a folder owns is its
+ * consolidated deck.
+ */
+import { el, relativeTime, truncate, thinkingIndicator, openModal, toast } from '../util.js';
+import { describeFolderPlan } from '../folderquiz.js';
+import { filterCards } from '../cardsearch.js';
+import { searchBox, refocusSearch, markedText, kindChip, CARD_PAGE_SIZE } from './panels.js';
+
+function heading(text) {
+  return el('div', {
+    style:
+      'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:0 0 10px;',
+    text,
+  });
+}
+
+function emptyState(title, body) {
+  return el('div', { class: 'empty' }, el('strong', { text: title }), body);
+}
+
+export function renderFolder(host, app) {
+  const view = app.folderView;
+  host.replaceChildren();
+
+  if (!view.aggregate) {
+    host.append(el('div', { class: 'empty' }, thinkingIndicator('Gathering this folder')));
+    return;
+  }
+
+  const { folder, readings, totals } = view.aggregate;
+
+  host.append(
+    el(
+      'header',
+      { class: 'folder-head' },
+      el('button', { class: 'btn btn-ghost', text: '← Library', onclick: () => app.closeFolder() }),
+      el('h1', { text: folder.name }),
+      el('span', {
+        class: 'folder-meta',
+        text: `${totals.readings} reading${totals.readings === 1 ? '' : 's'} · ${totals.annotations} notes · ${totals.flashcards} cards`,
+      }),
+      el('div', { style: 'flex:1' }),
+      el('button', { class: 'btn', text: 'Add readings', onclick: () => app.editFolderReadings() }),
+      el('button', { class: 'btn btn-ghost', text: 'Rename', onclick: () => app.renameFolder() })
+    )
+  );
+
+  const tabs = el('nav', { class: 'tabs folder-tabs', role: 'tablist' });
+  for (const [key, label, count] of [
+    ['readings', 'Readings', totals.readings],
+    ['notes', 'Notes', totals.annotations],
+    ['cards', 'Flashcards', totals.flashcards],
+    ['quiz', 'Quiz', (view.quizzes ?? []).length],
+  ]) {
+    tabs.append(
+      el(
+        'button',
+        {
+          class: `tab${view.tab === key ? ' is-active' : ''}`,
+          role: 'tab',
+          onclick: () => {
+            app.folderView.tab = key;
+            app.render();
+          },
+        },
+        label,
+        count ? el('span', { class: 'count', text: String(count) }) : null
+      )
+    );
+  }
+  host.append(tabs);
+
+  const body = el('div', { class: 'folder-body' });
+  host.append(body);
+
+  if (readings.length === 0) {
+    body.append(
+      emptyState(
+        'This folder is empty',
+        'Use “Add readings” to put the readings for this class in here. They stay in your library — a folder just groups them.'
+      )
+    );
+    return;
+  }
+
+  if (view.tab === 'readings') renderReadings(body, app, view);
+  else if (view.tab === 'notes') renderNotes(body, app, view);
+  else if (view.tab === 'cards') renderCards(body, app, view);
+  else renderQuiz(body, app, view);
+}
+
+/* ------------------------------------------------------------------ */
+/* Readings                                                            */
+/* ------------------------------------------------------------------ */
+
+function renderReadings(host, app, view) {
+  host.append(heading('Readings in this folder'));
+  const list = el('ul', { class: 'folder-readings' });
+
+  for (const reading of view.aggregate.readings) {
+    const studied = Object.values(reading.autoStudy ?? {}).filter((entry) => !entry.error).length;
+    list.append(
+      el(
+        'li',
+        { onclick: () => app.openReadingFromFolder(reading.id) },
+        el('span', { class: 'doc-badge', text: reading.docType }),
+        el(
+          'div',
+          { class: 'recent-main' },
+          el('div', { class: 'recent-name', text: reading.name }),
+          el('div', {
+            class: 'recent-meta',
+            text: [
+              `${reading.annotations.length} notes`,
+              `${reading.flashcards.length} cards`,
+              studied ? `${studied} parts studied` : 'not studied',
+              reading.summary?.overview ? 'summarized' : null,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          })
+        ),
+        el('button', {
+          class: 'link-btn danger',
+          text: 'Remove',
+          title: 'Take it out of this folder (the reading itself is kept)',
+          onclick: (event) => {
+            event.stopPropagation();
+            app.removeReadingFromFolder(reading.id);
+          },
+        })
+      )
+    );
+  }
+  host.append(list);
+}
+
+/* ------------------------------------------------------------------ */
+/* Notes                                                               */
+/* ------------------------------------------------------------------ */
+
+function renderNotes(host, app, view) {
+  const filter = view.noteFilter ?? 'all';
+
+  const chips = el('div', { class: 'folder-filters' });
+  for (const [key, label] of [
+    ['all', 'All'],
+    ['vocab', 'Vocabulary'],
+    ['fact', 'Key facts'],
+    ['mine', 'My own'],
+  ]) {
+    chips.append(
+      el('button', {
+        class: `chip${filter === key ? ' is-on' : ''}`,
+        text: label,
+        onclick: () => {
+          app.folderView.noteFilter = key;
+          app.render();
+        },
+      })
+    );
+  }
+  host.append(chips);
+
+  const matches = (annotation) => {
+    if (filter === 'all') return true;
+    if (filter === 'mine') return !annotation.tags?.includes('auto');
+    return annotation.tags?.includes(filter);
+  };
+
+  let shown = 0;
+  for (const reading of view.aggregate.readings) {
+    const notes = reading.annotations.filter(matches);
+    if (notes.length === 0) continue;
+    shown += notes.length;
+
+    host.append(
+      el(
+        'div',
+        { class: 'folder-group' },
+        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(notes.length) }))
+      )
+    );
+
+    for (const annotation of notes.slice(0, 200)) {
+      host.append(
+        el(
+          'div',
+          {
+            class: 'anno',
+            onclick: () => app.openReadingFromFolder(reading.id, annotation.id),
+          },
+          el('p', { class: 'anno-quote is-clamped', text: truncate(annotation.selector?.exact ?? '', 400) }),
+          annotation.note ? el('div', { class: 'anno-note', text: truncate(annotation.note, 300) }) : null,
+          el(
+            'div',
+            { class: 'anno-meta' },
+            ...(annotation.tags ?? [])
+              .filter((tag) => tag === 'vocab' || tag === 'fact')
+              .map((tag) => el('span', { class: `tag ${tag}`, text: tag })),
+            annotation.pageLabel ? el('span', { text: annotation.pageLabel }) : null,
+            el('div', { style: 'flex:1' }),
+            el('span', { text: 'open' })
+          )
+        )
+      );
+    }
+  }
+
+  if (shown === 0) host.append(emptyState('Nothing matches', 'No notes of that kind in this folder yet.'));
+}
+
+/* ------------------------------------------------------------------ */
+/* Flashcards                                                          */
+/* ------------------------------------------------------------------ */
+
+function renderCards(host, app, view) {
+  const deck = view.deck ?? { cards: [], builtAt: null, stats: null };
+  const consolidating = view.consolidating;
+  const query = view.cardSearch ?? '';
+
+  // Until a deck is built, the tab lists every reading's own cards, so the
+  // folder is searchable from day one.
+  const readingCards = view.aggregate.readings.flatMap((reading) =>
+    reading.flashcards.map((card) => ({ ...card, readingId: reading.id, readingName: reading.name }))
+  );
+  const source = deck.cards.length ? deck.cards : readingCards;
+  const { cards, tokens, active } = filterCards(source, query);
+
+  host.dataset.searchFocused = String(document.activeElement?.classList.contains('card-search') ?? false);
+
+  host.append(
+    el(
+      'div',
+      { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;' },
+      el('span', {
+        style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
+        text: active
+          ? `${cards.length} of ${source.length} match`
+          : `${view.aggregate.totals.flashcards} cards across ${view.aggregate.totals.readings} readings`,
+      }),
+      searchBox(query, (value) => {
+        view.cardSearch = value;
+        view.cardLimit = CARD_PAGE_SIZE;
+        app.render();
+      }),
+      consolidating
+        ? el('span', {}, thinkingIndicator(view.consolidateProgress?.label ?? 'Consolidating'))
+        : el('button', {
+            class: 'btn btn-primary',
+            text: deck.cards.length ? 'Re-consolidate' : 'Consolidate flashcards',
+            title: 'Find overlapping cards across these readings and merge them into one deck',
+            onclick: () => app.consolidateFolder(),
+          }),
+      deck.cards.length && !consolidating
+        ? el('button', { class: 'btn', text: 'Export deck to Anki', onclick: () => app.exportFolderDeck() })
+        : null
+    )
+  );
+  refocusSearch(host);
+
+  host.append(
+    el('div', {
+      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:16px;',
+      text: deck.cards.length
+        ? 'This is the consolidated deck. Each reading keeps its own cards exactly as they are, ' +
+          'so nothing is lost and you can rebuild this at any time.'
+        : 'These are the readings’ own cards. Consolidate to merge the ones that cover the same ' +
+          'concept into a single deck; the readings keep their cards either way.',
+    })
+  );
+
+  if (source.length === 0) {
+    host.append(
+      emptyState(
+        'No flashcards yet',
+        'None of the readings in this folder has a card. Open one and make some, or let auto-study run.'
+      )
+    );
+    return;
+  }
+
+  if (cards.length === 0) {
+    host.append(
+      emptyState('No cards match', `Nothing on any card contains “${query.trim()}”.`)
+    );
+    return;
+  }
+
+  const limit = view.cardLimit ?? CARD_PAGE_SIZE;
+  const showMore = (shown, total) =>
+    total > shown
+      ? el(
+          'div',
+          { style: 'display:flex;align-items:center;gap:8px;margin:4px 0 12px;' },
+          el('span', { style: 'font-size:11.5px;color:var(--text-faint);', text: `Showing ${shown} of ${total}` }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'btn',
+            text: `Show ${Math.min(CARD_PAGE_SIZE, total - shown)} more`,
+            onclick: () => {
+              view.cardLimit = shown + CARD_PAGE_SIZE;
+              app.render();
+            },
+          })
+        )
+      : null;
+
+  if (deck.cards.length === 0) {
+    // Group by reading, in folder order, but never build more than a page of
+    // cards at a time: a class folder can hold several hundred.
+    let built = 0;
+    for (const reading of view.aggregate.readings) {
+      const mine = cards.filter((card) => card.readingId === reading.id);
+      if (mine.length === 0) continue;
+      const room = Math.max(0, limit - built);
+      if (room === 0) break;
+      host.append(heading(`${reading.name} (${mine.length})`));
+      for (const card of mine.slice(0, room)) host.append(readingCard(card, app, tokens));
+      built += Math.min(room, mine.length);
+    }
+    host.append(showMore(Math.min(limit, cards.length), cards.length));
+    return;
+  }
+
+  if (deck.stats && !active) {
+    const { input, output, groups, absorbed } = deck.stats;
+    host.append(
+      el(
+        'div',
+        { class: 'deck-stats' },
+        el('div', {}, el('strong', { text: String(output) }), ' cards in the deck'),
+        el('div', {
+          class: 'deck-stats-detail',
+          text:
+            groups > 0
+              ? `${groups} group${groups === 1 ? '' : 's'} merged, ${absorbed} duplicate${absorbed === 1 ? '' : 's'} removed from ${input}`
+              : `no overlaps found across ${input} cards`,
+        }),
+        el('div', { class: 'deck-stats-detail', text: `built ${relativeTime(deck.builtAt)}` })
+      )
+    );
+  }
+
+  const merged = cards.filter((card) => card.mergedFrom?.length > 1);
+  if (merged.length > 0) {
+    host.append(heading(`Merged (${merged.length})`));
+    for (const card of merged) host.append(deckCard(card, app, true, tokens));
+  }
+
+  const kept = cards.filter((card) => !(card.mergedFrom?.length > 1));
+  if (kept.length > 0) {
+    const room = Math.max(0, limit - merged.length);
+    host.append(heading(`Unchanged (${kept.length})`));
+    for (const card of kept.slice(0, room)) host.append(deckCard(card, app, false, tokens));
+    host.append(showMore(merged.length + Math.min(room, kept.length), cards.length));
+  }
+}
+
+/** One reading's own card, read-only here; open the reading to edit it. */
+function readingCard(card, app, tokens) {
+  return el(
+    'div',
+    { class: 'deck-card card-item', 'data-id': card.id },
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: 'Front' }),
+      el('div', { class: 'card-text' }, ...markedText(card.front, tokens))
+    ),
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: 'Back' }),
+      el('div', { class: 'card-text' }, ...markedText(card.back ?? '', tokens))
+    ),
+    el(
+      'div',
+      { class: 'card-actions' },
+      el('button', {
+        class: 'link-btn',
+        text: 'Open reading',
+        onclick: () => app.openReadingFromFolder(card.readingId, card.annotationId ?? null),
+      }),
+      el('div', { style: 'flex:1' }),
+      kindChip(card),
+      card.source ? el('span', { style: 'font-size:11px;color:var(--text-faint);', text: card.source }) : null
+    )
+  );
+}
+
+function deckCard(card, app, isMerged, tokens = []) {
+  const sources = card.mergedFrom ?? [];
+  return el(
+    'div',
+    { class: `deck-card card-item${isMerged ? ' is-merged' : ''}` },
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: isMerged ? `Front · merged from ${sources.length}` : 'Front' }),
+      el('div', { class: 'card-text' }, ...markedText(card.front, tokens))
+    ),
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: 'Back' }),
+      el('div', { class: 'card-text' }, ...markedText(card.back ?? '', tokens))
+    ),
+    isMerged
+      ? el(
+          'div',
+          { class: 'card-actions', style: 'flex-wrap:wrap;' },
+          ...sources.map((source) =>
+            el('button', {
+              class: 'link-btn',
+              title: `Originally: ${source.front}`,
+              text: `${truncate(source.front, 28)} · ${truncate(source.readingName ?? '', 22)}`,
+              onclick: () => app.openReadingFromFolder(source.readingId),
+            })
+          )
+        )
+      : el(
+          'div',
+          { class: 'card-actions' },
+          el('div', { style: 'flex:1' }),
+          el('span', {
+            style: 'font-size:11px;color:var(--text-faint);',
+            text: truncate(sources[0]?.readingName ?? '', 40),
+          })
+        )
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Quiz                                                                */
+/* ------------------------------------------------------------------ */
+
+function renderQuiz(host, app, view) {
+  const quiz = view.quizState ?? {};
+
+  if (quiz.mode === 'taking' || quiz.mode === 'results') {
+    host.append(
+      el('button', {
+        class: 'link-btn',
+        text: '← Quiz setup',
+        onclick: () => {
+          app.folderView.quizState = { mode: 'setup' };
+          app.render();
+        },
+      })
+    );
+    host.append(app.renderFolderQuizRunner(view));
+    return;
+  }
+
+  const selected = view.quizSelection ?? new Set(view.aggregate.readings.map((reading) => reading.id));
+  view.quizSelection = selected;
+
+  host.append(heading('Which readings?'));
+  const picker = el('div', { class: 'folder-picker' });
+  for (const reading of view.aggregate.readings) {
+    const box = el('input', { type: 'checkbox' });
+    box.checked = selected.has(reading.id);
+    box.addEventListener('change', () => {
+      if (box.checked) selected.add(reading.id);
+      else selected.delete(reading.id);
+      app.render();
+    });
+    picker.append(
+      el(
+        'label',
+        { class: 'folder-picker-row' },
+        box,
+        el('span', { class: 'folder-picker-name', text: reading.name }),
+        el('span', {
+          class: 'folder-picker-meta',
+          text: `${reading.annotations.length} notes`,
+        })
+      )
+    );
+  }
+  host.append(picker);
+
+  host.append(
+    el(
+      'div',
+      { style: 'display:flex;gap:8px;margin:6px 0 16px;' },
+      el('button', {
+        class: 'link-btn',
+        text: 'Select all',
+        onclick: () => {
+          for (const reading of view.aggregate.readings) selected.add(reading.id);
+          app.render();
+        },
+      }),
+      el('button', {
+        class: 'link-btn',
+        text: 'Select none',
+        onclick: () => {
+          selected.clear();
+          app.render();
+        },
+      })
+    )
+  );
+
+  const plan = app.folderQuizPlan();
+  if (!plan || plan.readings.length === 0) {
+    host.append(
+      emptyState(
+        'Nothing to quiz on',
+        selected.size === 0 ? 'Choose at least one reading.' : 'None of the selected readings has notes yet.'
+      )
+    );
+    return;
+  }
+
+  if (quiz.generating) {
+    const progress = quiz.progress;
+    host.append(
+      el(
+        'div',
+        { style: 'padding:8px 0;' },
+        thinkingIndicator(
+          progress?.label
+            ? `Writing questions on ${progress.label} (${progress.done + 1} of ${progress.total})`
+            : 'Writing questions'
+        )
+      )
+    );
+    return;
+  }
+
+  const countInput = el('input', {
+    type: 'number',
+    min: String(Math.max(1, plan.minimum)),
+    max: String(plan.capacity),
+    value: String(view.quizRequested ?? plan.total),
+    style: 'width:84px;',
+  });
+  countInput.addEventListener('input', () => {
+    app.folderView.quizRequested = Number(countInput.value) || plan.minimum;
+    app.render();
+  });
+
+  const fullBox = el('input', { type: 'checkbox' });
+  fullBox.checked = Boolean(view.quizFullCoverage);
+  fullBox.addEventListener('change', () => {
+    app.folderView.quizFullCoverage = fullBox.checked;
+    app.render();
+  });
+
+  host.append(
+    el(
+      'div',
+      { style: 'display:flex;align-items:flex-end;gap:10px;margin-bottom:8px;' },
+      el(
+        'div',
+        {},
+        el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
+        countInput
+      ),
+      el('button', {
+        class: 'btn btn-primary',
+        text: 'Create quiz',
+        style: 'margin-bottom:1px;',
+        onclick: () => app.startFolderQuiz(),
+      })
+    )
+  );
+
+  host.append(
+    el(
+      'label',
+      { class: 'checkbox-row', style: 'margin-bottom:8px;' },
+      fullBox,
+      el(
+        'div',
+        {},
+        el('span', { style: 'font-size:12.5px;', text: 'Full coverage — a question from every annotated part' }),
+        el('div', {
+          class: 'hint',
+          text: `Off: every selected reading is guaranteed a question (floor ${plan.readings.length}). On: every one of the ${plan.unitCount} annotated parts is (floor ${plan.unitCount}).`,
+        })
+      )
+    )
+  );
+
+  host.append(
+    el('div', {
+      style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:14px;',
+      text: describeFolderPlan(plan),
+    })
+  );
+
+  host.append(heading('Coverage'));
+  const table = el('div', { class: 'quiz-coverage' });
+  for (const reading of plan.readings) {
+    table.append(
+      el(
+        'div',
+        { class: 'quiz-coverage-row' },
+        el('span', { class: 'quiz-coverage-label', text: reading.name, title: reading.name }),
+        el('span', {
+          class: 'quiz-coverage-notes',
+          text: `${reading.units.length} of ${reading.unitCount} parts`,
+        }),
+        el('span', { class: 'quiz-coverage-count', text: `${reading.count}Q` })
+      )
+    );
+  }
+  host.append(table);
+
+  const history = view.quizzes ?? [];
+  if (history.length > 0) {
+    host.append(el('div', { style: 'margin-top:22px;' }, heading('Earlier folder quizzes')));
+    for (const item of history) {
+      const best = (item.attempts ?? []).reduce(
+        (top, attempt) => (top && top.right >= attempt.right ? top : attempt),
+        null
+      );
+      host.append(
+        el(
+          'div',
+          { class: 'anno', onclick: () => app.retakeFolderQuiz(item.id) },
+          el('p', {
+            class: 'anno-quote',
+            style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+            text: `${item.questions.length} questions · ${item.coverage.length} readings`,
+          }),
+          el(
+            'div',
+            { class: 'anno-meta', style: 'padding-left:0;' },
+            el('span', { text: relativeTime(item.createdAt) }),
+            el('span', { text: best ? `best ${best.right}/${best.total}` : 'not taken' }),
+            el('div', { style: 'flex:1' }),
+            el('button', {
+              class: 'link-btn',
+              text: 'Take',
+              onclick: (event) => {
+                event.stopPropagation();
+                app.retakeFolderQuiz(item.id);
+              },
+            })
+          )
+        )
+      );
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pickers                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Choose which library readings belong to this folder. */
+export function openReadingPicker({ folderName, library, selectedIds, onSave }) {
+  const chosen = new Set(selectedIds);
+
+  openModal((close) => {
+    const list = el('div', { style: 'max-height:46vh;overflow-y:auto;margin:4px 0 8px;' });
+    if (library.length === 0) {
+      list.append(el('div', { class: 'empty' }, 'Your library is empty — open a document first.'));
+    }
+    for (const entry of library) {
+      const box = el('input', { type: 'checkbox' });
+      box.checked = chosen.has(entry.id);
+      box.addEventListener('change', () => {
+        if (box.checked) chosen.add(entry.id);
+        else chosen.delete(entry.id);
+      });
+      list.append(
+        el(
+          'label',
+          { class: 'folder-picker-row' },
+          box,
+          el('span', { class: 'folder-picker-name', text: entry.name }),
+          el('span', { class: 'folder-picker-meta', text: `${entry.annotations ?? 0} notes` })
+        )
+      );
+    }
+
+    return el(
+      'div',
+      {},
+      el('h2', { text: `Readings in “${folderName}”` }),
+      el('p', {
+        class: 'sub',
+        text: 'A reading can be in several folders. Nothing moves on disk, and unchecking one here never deletes it.',
+      }),
+      list,
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: close }),
+        el('button', {
+          class: 'btn btn-primary',
+          text: 'Save',
+          onclick: async () => {
+            try {
+              await onSave([...chosen]);
+              close();
+            } catch (err) {
+              toast(err.message, 'error', 6000);
+            }
+          },
+        })
+      )
+    );
+  });
+}
+
+/** Create or rename a folder. */
+export function openFolderNamePrompt({ title, value = '', onSave }) {
+  openModal((close) => {
+    const input = el('input', { type: 'text', value, placeholder: 'e.g. POLS 206' });
+    const save = async () => {
+      try {
+        await onSave(input.value);
+        close();
+      } catch (err) {
+        toast(err.message, 'error', 6000);
+      }
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') save();
+    });
+
+    return el(
+      'div',
+      {},
+      el('h2', { text: title }),
+      el('div', { class: 'field' }, el('label', { text: 'Folder name' }), input),
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: close }),
+        el('button', { class: 'btn btn-primary', text: 'Save', onclick: save })
+      )
+    );
+  });
+}

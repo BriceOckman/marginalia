@@ -1,0 +1,1777 @@
+import {
+  state,
+  subscribe,
+  isStudied,
+  studyFailures,
+  clearStudyFailures,
+  clearAutoStudyForScope,
+  forgetStudied,
+  getStudyEntry,
+  openDocument,
+  closeDocument,
+  addAnnotation,
+  getAnnotation,
+  updateAnnotation,
+  removeAnnotation,
+  addFlashcard,
+  setOverview,
+  setSectionSummary,
+  getSectionSummary,
+  getConversation,
+  upsertConversation,
+  persistNow,
+  getQuiz,
+  recordAttempt,
+} from './store.js';
+import { mountPdf } from './viewer/pdf.js';
+import { mountHtml } from './viewer/html.js';
+import { createHighlighter } from './highlights.js';
+import { buildTermIndex } from './terms.js';
+import { createDuplicateIndex } from './dedupe.js';
+import {
+  openHighlightMenu,
+  closeHighlightMenu,
+  showTermTip,
+  hideTermTip,
+} from './ui/hlmenu.js';
+import { createAutoStudy } from './autostudy.js';
+import {
+  planPageChunks,
+  planSectionChunks,
+  describeCoverage,
+  SINGLE_SHOT_MAX_CHARS,
+} from './chunks.js';
+import { describeRange } from './anchor/text.js';
+import { renderNotes, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
+import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
+import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
+import { planFolderQuiz } from './folderquiz.js';
+import { consolidate } from './consolidate.js';
+import { createQuiz, previewQuiz, scoreAttempt } from './quiz.js';
+import { openSettings } from './ui/settings.js';
+import { el, toast, truncate, uid, openModal, relativeTime } from './util.js';
+
+const dom = {
+  library: document.getElementById('library'),
+  folder: document.getElementById('folder'),
+  folders: document.getElementById('folders'),
+  foldersList: document.getElementById('folders-list'),
+  btnNewFolder: document.getElementById('btn-new-folder'),
+  reader: document.getElementById('reader'),
+  scroll: document.getElementById('viewer-scroll'),
+  loading: document.getElementById('viewer-loading'),
+  loadingText: document.getElementById('viewer-loading-text'),
+  docName: document.getElementById('doc-name'),
+  docBadge: document.getElementById('doc-badge'),
+  btnHome: document.getElementById('btn-home'),
+  btnOpen: document.getElementById('btn-open'),
+  btnExport: document.getElementById('btn-export'),
+  btnSettings: document.getElementById('btn-settings'),
+  dropzone: document.getElementById('dropzone'),
+  recents: document.getElementById('recents'),
+  recentsList: document.getElementById('recents-list'),
+  toolbar: document.getElementById('selection-toolbar'),
+  swatches: document.getElementById('swatches'),
+  zoomControls: document.getElementById('zoom-controls'),
+  zoomLevel: document.getElementById('zoom-level'),
+  zoomIn: document.getElementById('zoom-in'),
+  zoomOut: document.getElementById('zoom-out'),
+  status: document.getElementById('viewer-status'),
+  countNotes: document.getElementById('count-notes'),
+  countCards: document.getElementById('count-cards'),
+  countQuiz: document.getElementById('count-quiz'),
+  panels: {
+    summary: document.getElementById('panel-summary'),
+    notes: document.getElementById('panel-notes'),
+    cards: document.getElementById('panel-cards'),
+    quiz: document.getElementById('panel-quiz'),
+    ask: document.getElementById('panel-ask'),
+  },
+};
+
+const app = {
+  viewer: null,
+  highlighter: null,
+  settings: null,
+  sections: [],
+  activeConversationKey: null,
+  pendingSelection: null,
+  pending: { overview: false, overviewProgress: null, sections: new Set(), chat: false },
+  render,
+  focusAnnotation,
+  focusCard,
+  createCardFromAnnotation,
+  newCard,
+  cardSearch: '',
+  /** Known terms (see terms.js): the open reading's cards plus its folders' cards. */
+  terms: [],
+  folderCards: [],
+  askAbout,
+  draftCardBack,
+  generateOverview,
+  generateSection,
+  goToSection,
+  exportAnki,
+  refreshHighlights,
+  studyDocument,
+  studyAgain,
+  stopStudy,
+  retryFailedStudy,
+  resumeStudy,
+  retryPageStudy,
+  autoStudy: null,
+  quizView: { mode: 'setup', requested: null, answers: {} },
+  folderView: { id: null, tab: 'readings', aggregate: null },
+  openFolder,
+  closeFolder,
+  renameFolder,
+  editFolderReadings,
+  removeReadingFromFolder,
+  openReadingFromFolder,
+  consolidateFolder,
+  exportFolderDeck,
+  folderQuizPlan,
+  startFolderQuiz,
+  retakeFolderQuiz,
+  renderFolderQuizRunner,
+  quizPreview,
+  startQuizGeneration,
+  finishQuiz,
+  retakeQuiz,
+  showQuizSource,
+};
+
+/* ------------------------------------------------------------------ */
+/* boot                                                                */
+/* ------------------------------------------------------------------ */
+
+async function boot() {
+  document.body.classList.add(`platform-${window.api.platform}`);
+  app.settings = await window.api.getSettings();
+  state.settings = app.settings;
+  app.autoStudy = createAutoStudy({
+    onStatus: showViewerStatus,
+    onChange: (scope) => {
+      // Scheduled, not painted here: a page can finish studying while the
+      // window is minimised or the page is far off screen.
+      app.highlighter?.invalidate(scope);
+      refreshStudyChrome();
+      render();
+    },
+  });
+  renderSwatches();
+  await renderLibrary();
+  await renderFolders();
+  wireChrome();
+  wireSelection();
+  wireDragAndDrop();
+  wireShortcuts();
+  subscribe(onStoreChange);
+}
+
+function renderSwatches() {
+  dom.swatches.replaceChildren();
+  for (const color of app.settings.highlightColors ?? ['yellow']) {
+    const swatch = el('button', {
+      class: 'swatch',
+      'data-color': color,
+      title: `Highlight ${color}`,
+      onclick: () => commitHighlight(color),
+    });
+    swatch.style.background = `var(--hl-${color}-solid)`;
+    dom.swatches.append(swatch);
+  }
+}
+
+/** The library screen: every document that has been imported, newest-opened first. */
+async function renderLibrary() {
+  const entries = await window.api.listLibrary();
+  dom.recents.hidden = entries.length === 0;
+  dom.recentsList.replaceChildren();
+  for (const entry of entries) {
+    const bits = [];
+    if (entry.annotations) bits.push(`${entry.annotations} highlight${entry.annotations === 1 ? '' : 's'}`);
+    if (entry.flashcards) bits.push(`${entry.flashcards} card${entry.flashcards === 1 ? '' : 's'}`);
+    if (entry.hasSummary) bits.push('summarized');
+    bits.push(`opened ${relativeTime(entry.lastOpenedAt)}`);
+
+    dom.recentsList.append(
+      el(
+        'li',
+        { onclick: () => openEntry(entry.id) },
+        el('span', { class: 'doc-badge', text: entry.docType }),
+        el(
+          'div',
+          { class: 'recent-main' },
+          el('div', { class: 'recent-name', text: entry.name }),
+          el('div', { class: 'recent-meta', text: bits.join(' · ') })
+        ),
+        el('button', {
+          class: 'link-btn',
+          text: 'Show files',
+          title: entry.dir,
+          onclick: (event) => {
+            event.stopPropagation();
+            window.api.revealInLibrary(entry.id);
+          },
+        }),
+        el('button', {
+          class: 'link-btn danger',
+          text: 'Remove',
+          onclick: (event) => {
+            event.stopPropagation();
+            confirmRemove(entry);
+          },
+        })
+      )
+    );
+  }
+}
+
+/** The folders strip on the library screen. */
+async function renderFolders() {
+  const folders = await window.api.folders.list();
+  dom.foldersList.replaceChildren();
+
+  if (folders.length === 0) {
+    dom.foldersList.append(
+      el('li', {
+        class: 'folders-empty',
+        text: 'No folders yet. Make one per class, then add its readings.',
+      })
+    );
+    return;
+  }
+
+  for (const folder of folders) {
+    dom.foldersList.append(
+      el(
+        'li',
+        { onclick: () => openFolder(folder.id) },
+        el('span', { class: 'folder-chip-icon', text: '📁' }),
+        el(
+          'div',
+          { class: 'recent-main' },
+          el('div', { class: 'recent-name', text: folder.name }),
+          el('div', {
+            class: 'recent-meta',
+            text: `${folder.readingCount} reading${folder.readingCount === 1 ? '' : 's'}`,
+          })
+        ),
+        el('button', {
+          class: 'link-btn danger',
+          text: 'Delete',
+          title: 'Delete the folder. The readings themselves are kept.',
+          onclick: async (event) => {
+            event.stopPropagation();
+            await window.api.folders.remove(folder.id);
+            toast(`Deleted “${folder.name}”. Its readings are still in your library.`);
+            renderFolders();
+          },
+        })
+      )
+    );
+  }
+}
+
+/* ---------------- folder screen ---------------- */
+
+async function openFolder(id) {
+  app.folderView = { id, tab: 'readings', aggregate: null, quizState: { mode: 'setup' } };
+  dom.library.hidden = true;
+  dom.reader.hidden = true;
+  dom.folder.hidden = false;
+  render();
+  await refreshFolder();
+}
+
+async function refreshFolder() {
+  const id = app.folderView.id;
+  if (!id) return;
+  try {
+    const [aggregate, deck, quizzes] = await Promise.all([
+      window.api.folders.aggregate(id),
+      window.api.folders.readDeck(id),
+      window.api.folders.readQuizzes(id),
+    ]);
+    if (app.folderView.id !== id) return;
+    app.folderView.aggregate = aggregate;
+    app.folderView.deck = deck;
+    app.folderView.quizzes = quizzes;
+  } catch (err) {
+    toast(err.message, 'error', 7000);
+    closeFolder();
+    return;
+  }
+  render();
+}
+
+function closeFolder() {
+  app.folderView = { id: null, tab: 'readings', aggregate: null };
+  dom.folder.hidden = true;
+  dom.library.hidden = false;
+  renderLibrary();
+  renderFolders();
+  render();
+}
+
+function renameFolder() {
+  const view = app.folderView;
+  openFolderNamePrompt({
+    title: 'Rename folder',
+    value: view.aggregate?.folder.name ?? '',
+    onSave: async (name) => {
+      await window.api.folders.rename(view.id, name);
+      await refreshFolder();
+      renderFolders();
+    },
+  });
+}
+
+async function editFolderReadings() {
+  const view = app.folderView;
+  const library = await window.api.listLibrary();
+  openReadingPicker({
+    folderName: view.aggregate?.folder.name ?? 'this folder',
+    library,
+    selectedIds: view.aggregate?.folder.readingIds ?? [],
+    onSave: async (ids) => {
+      await window.api.folders.setReadings(view.id, ids);
+      await refreshFolder();
+      renderFolders();
+    },
+  });
+}
+
+async function removeReadingFromFolder(readingId) {
+  const view = app.folderView;
+  const ids = (view.aggregate?.folder.readingIds ?? []).filter((id) => id !== readingId);
+  await window.api.folders.setReadings(view.id, ids);
+  await refreshFolder();
+}
+
+/** Open a reading from the folder screen, optionally jumping to a note. */
+async function openReadingFromFolder(readingId, annotationId = null) {
+  dom.folder.hidden = true;
+  await openEntry(readingId);
+  if (annotationId) {
+    setTimeout(() => focusAnnotation(annotationId).catch(console.error), 400);
+  }
+}
+
+/* ---------------- consolidation ---------------- */
+
+async function consolidateFolder() {
+  if (!requireKey()) return;
+  const view = app.folderView;
+  const readings = view.aggregate?.readings ?? [];
+
+  const cards = readings.flatMap((reading) =>
+    reading.flashcards.map((card) => ({
+      id: `${reading.id}::${card.id}`,
+      front: card.front,
+      back: card.back,
+      readingId: reading.id,
+      readingName: reading.name,
+    }))
+  );
+
+  if (cards.length === 0) {
+    toast('These readings have no flashcards yet.', 'error', 5000);
+    return;
+  }
+
+  app.folderView.consolidating = true;
+  app.folderView.consolidateProgress = null;
+  render();
+
+  try {
+    const result = await consolidate({
+      cards,
+      subject: view.aggregate.folder.name,
+      callGroup: (payload) => window.api.ai.groupTerms(payload),
+      callMerge: (payload) => window.api.ai.mergeCards(payload),
+      onProgress: (progress) => {
+        app.folderView.consolidateProgress = progress;
+        render();
+      },
+    });
+
+    await window.api.folders.writeDeck(view.id, {
+      cards: result.cards,
+      stats: result.stats,
+      model: result.model,
+      builtAt: new Date().toISOString(),
+    });
+
+    const { groups, absorbed, input, output } = result.stats;
+    toast(
+      groups > 0
+        ? `Merged ${groups} group${groups === 1 ? '' : 's'}: ${input} cards became ${output}, ${absorbed} duplicate${absorbed === 1 ? '' : 's'} removed.`
+        : `No overlaps found across ${input} cards — the deck has all of them.`,
+      'info',
+      7000
+    );
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  } finally {
+    app.folderView.consolidating = false;
+    app.folderView.consolidateProgress = null;
+    await refreshFolder();
+  }
+}
+
+async function exportFolderDeck() {
+  const view = app.folderView;
+  const deck = view.deck;
+  if (!deck?.cards?.length) return;
+
+  const name = view.aggregate.folder.name;
+  const outPath = await window.api.saveFileDialog({
+    defaultName: `${name}.apkg`,
+    extension: 'apkg',
+    label: 'Anki deck',
+  });
+  if (!outPath) return;
+
+  try {
+    const result = await window.api.exportAnki({
+      outPath,
+      deckName: name,
+      extraTags: ['marginalia', 'consolidated'],
+      cards: deck.cards.map((card) => ({
+        front: card.front,
+        back: card.back,
+        source: [...new Set((card.mergedFrom ?? []).map((source) => source.readingName))].join(' · '),
+        tags: card.mergedFrom?.length > 1 ? ['merged'] : [],
+      })),
+    });
+    toast(`Exported ${result.exported} cards to “${result.deck}”.`, 'info', 6000);
+    window.api.showItemInFolder(result.path);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  }
+}
+
+/* ---------------- folder quiz ---------------- */
+
+function folderReadingsForQuiz() {
+  const view = app.folderView;
+  const selected = view.quizSelection ?? new Set();
+  return (view.aggregate?.readings ?? [])
+    .filter((reading) => selected.has(reading.id))
+    .map((reading) => ({
+      id: reading.id,
+      name: reading.name,
+      units: unitsFromAnnotations(reading.annotations),
+    }));
+}
+
+function folderQuizPlan() {
+  const view = app.folderView;
+  if (!view.aggregate) return null;
+  return planFolderQuiz(folderReadingsForQuiz(), view.quizRequested ?? 10, {
+    fullCoverage: Boolean(view.quizFullCoverage),
+  });
+}
+
+async function startFolderQuiz() {
+  if (!requireKey()) return;
+  const view = app.folderView;
+  const readings = folderReadingsForQuiz();
+  const plan = folderQuizPlan();
+  if (!plan || plan.readings.length === 0) {
+    toast('Choose at least one reading that has notes.', 'error', 5000);
+    return;
+  }
+
+  view.quizState = { mode: 'setup', generating: true, progress: null };
+  render();
+
+  try {
+    const quiz = await createFolderQuiz({
+      plan,
+      readings,
+      folderName: view.aggregate.folder.name,
+      onProgress: (progress) => {
+        view.quizState.progress = progress;
+        render();
+      },
+    });
+
+    const quizzes = [quiz, ...(view.quizzes ?? [])];
+    await window.api.folders.writeQuizzes(view.id, quizzes);
+    view.quizzes = quizzes;
+
+    const uncovered = quiz.coverage.filter((slot) => slot.asked === 0);
+    if (uncovered.length > 0) {
+      toast(
+        `Quiz ready, but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
+          uncovered.map((slot) => slot.label).join(', '),
+        'error',
+        8000
+      );
+    } else {
+      toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
+    }
+
+    view.quizState = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+    view.quizState = { mode: 'setup' };
+  } finally {
+    render();
+  }
+}
+
+function retakeFolderQuiz(quizId) {
+  app.folderView.tab = 'quiz';
+  app.folderView.quizState = { mode: 'taking', quizId, index: 0, answers: {} };
+  render();
+}
+
+/** The folder quiz reuses the document quiz's taking/review screens. */
+function renderFolderQuizRunner(view) {
+  const state_ = view.quizState;
+  const quiz = (view.quizzes ?? []).find((item) => item.id === state_.quizId);
+  if (!quiz) {
+    view.quizState = { mode: 'setup' };
+    return el('div', {});
+  }
+
+  return renderQuizRunner(quiz, state_, {
+    onChoose: (questionId, index) => {
+      state_.answers[questionId] = index;
+      render();
+    },
+    onIndex: (index) => {
+      state_.index = index;
+      render();
+    },
+    onFinish: async () => {
+      const attempt = scoreAttempt(quiz, state_.answers);
+      quiz.attempts = [...(quiz.attempts ?? []), attempt];
+      await window.api.folders.writeQuizzes(view.id, view.quizzes);
+      view.quizState = { mode: 'results', quizId: quiz.id, attempt };
+      render();
+    },
+    onLeave: () => {
+      view.quizState = { mode: 'setup' };
+      render();
+    },
+    onRetake: () => retakeFolderQuiz(quiz.id),
+    onNew: () => {
+      view.quizState = { mode: 'setup' };
+      render();
+    },
+    onShowSource: async (question) => {
+      await openReadingFromFolder(question.readingId, (question.sourceIds ?? [])[0]);
+    },
+  });
+}
+
+function confirmRemove(entry) {
+  openModal((close) =>
+    el(
+      'div',
+      {},
+      el('h2', { text: `Remove “${entry.name}”?` }),
+      el('p', {
+        class: 'sub',
+        text:
+          'This deletes the library copy along with its highlights, notes, flashcards and summaries. ' +
+          'Your original file is not affected.',
+      }),
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: close }),
+        el('button', {
+          class: 'btn btn-primary',
+          text: 'Remove',
+          onclick: async () => {
+            try {
+              await window.api.removeFromLibrary(entry.id);
+              close();
+              renderLibrary();
+            } catch (err) {
+              toast(err.message, 'error', 6000);
+            }
+          },
+        })
+      )
+    )
+  );
+}
+
+/** Import a file from anywhere on disk into the library, then open the copy. */
+async function open(sourcePath) {
+  try {
+    const entry = await window.api.importDocument(sourcePath);
+    if (entry.alreadyImported) toast(`“${entry.name}” is already in your library — opening it.`);
+    else if (entry.migratedAnnotations) toast('Copied into the library along with its existing annotations.');
+    await openEntry(entry.id);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  }
+}
+
+function wireChrome() {
+  dom.btnOpen.addEventListener('click', async () => {
+    const path = await window.api.openDocumentDialog();
+    if (path) open(path);
+  });
+
+  dom.btnHome.addEventListener('click', async () => {
+    const cameFromFolder = app.folderView.id;
+    app.autoStudy?.reset();
+    await persistNow();
+    app.viewer?.destroy();
+    app.highlighter?.destroy();
+    app.viewer = null;
+    app.highlighter = null;
+    app.activeConversationKey = null;
+    closeDocument();
+    dom.reader.hidden = true;
+    if (cameFromFolder) {
+      dom.folder.hidden = false;
+      refreshFolder();
+    } else {
+      dom.library.hidden = false;
+    }
+    dom.btnHome.hidden = true;
+    dom.btnExport.hidden = true;
+    dom.zoomControls.hidden = true;
+    dom.status.hidden = true;
+    dom.docName.textContent = '';
+    dom.docBadge.hidden = true;
+    renderLibrary();
+  });
+
+  dom.btnNewFolder.addEventListener('click', () => {
+    openFolderNamePrompt({
+      title: 'New folder',
+      onSave: async (name) => {
+        const folder = await window.api.folders.create(name);
+        await renderFolders();
+        openFolder(folder.id);
+      },
+    });
+  });
+
+  dom.btnSettings.addEventListener('click', () => {
+    openSettings(app.settings, (next) => {
+      app.settings = next;
+      state.settings = next;
+      renderSwatches();
+      render();
+    });
+  });
+
+  dom.btnExport.addEventListener('click', exportAnki);
+
+  dom.zoomIn.addEventListener('click', () => changeZoom(0.15));
+  dom.zoomOut.addEventListener('click', () => changeZoom(-0.15));
+
+  for (const tab of document.querySelectorAll('.tab')) {
+    tab.addEventListener('click', () => {
+      state.tab = tab.dataset.tab;
+      render();
+    });
+  }
+}
+
+function wireDragAndDrop() {
+  const prevent = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  for (const name of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+    document.addEventListener(name, prevent);
+  }
+  dom.dropzone.addEventListener('dragenter', () => dom.dropzone.classList.add('is-over'));
+  dom.dropzone.addEventListener('dragleave', () => dom.dropzone.classList.remove('is-over'));
+  document.addEventListener('drop', (event) => {
+    dom.dropzone.classList.remove('is-over');
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) return;
+    const path = window.api.getPathForFile(file);
+    if (path) open(path);
+  });
+}
+
+function wireShortcuts() {
+  document.addEventListener('keydown', (event) => {
+    const meta = event.metaKey || event.ctrlKey;
+    if (meta && event.key === ',') {
+      event.preventDefault();
+      dom.btnSettings.click();
+    } else if (meta && event.key === 'o') {
+      event.preventDefault();
+      dom.btnOpen.click();
+    } else if (meta && event.key === 'n' && state.sidecar) {
+      event.preventDefault();
+      newCard();
+    } else if (meta && (event.key === '=' || event.key === '+')) {
+      event.preventDefault();
+      changeZoom(0.15);
+    } else if (meta && event.key === '-') {
+      event.preventDefault();
+      changeZoom(-0.15);
+    } else if (event.key === 'Escape') {
+      hideToolbar();
+    } else if (!meta && app.pendingSelection && /^[1-5]$/.test(event.key)) {
+      const colors = app.settings.highlightColors ?? [];
+      const color = colors[Number(event.key) - 1];
+      if (color) {
+        event.preventDefault();
+        commitHighlight(color);
+      }
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* opening a document                                                  */
+/* ------------------------------------------------------------------ */
+
+async function openEntry(libraryId) {
+  dom.library.hidden = true;
+  dom.reader.hidden = false;
+  dom.loading.hidden = false;
+  dom.loadingText.textContent = 'Opening…';
+  dom.scroll.replaceChildren();
+
+  app.viewer?.destroy();
+  app.highlighter?.destroy();
+  app.viewer = null;
+  app.highlighter = null;
+  app.sections = [];
+  app.activeConversationKey = null;
+  app.quizView = { mode: 'setup', requested: null, answers: {} };
+  app.cardSearch = '';
+  app.terms = [];
+  app.folderCards = [];
+  closeHighlightMenu();
+  hideTermTip();
+
+  try {
+    const { doc, contentChanged } = await openDocument(libraryId);
+
+    dom.docName.textContent = doc.name;
+    dom.docBadge.textContent = doc.docType;
+    dom.docBadge.hidden = false;
+    dom.btnHome.hidden = false;
+    dom.btnExport.hidden = false;
+    dom.zoomControls.hidden = false;
+
+    app.viewer =
+      doc.docType === 'pdf'
+        ? await mountPdf(dom.scroll, doc, {
+            onPageReady: (scope) => {
+              app.highlighter?.invalidate(scope);
+              // The page being read jumps the queue; the rest is swept below.
+              app.autoStudy?.enqueue(pdfUnit(scope), { front: true });
+            },
+            onStatus: showViewerStatus,
+            onRetryStudy: retryPageStudy,
+            studyInfo: pageStudyInfo,
+          })
+        : mountHtml(dom.scroll, doc);
+    app.autoStudy?.reset();
+
+    app.highlighter = createHighlighter(app.viewer, {
+      onSelect: onHighlightClick,
+      onTermHover: onTermHover,
+      onTermClick: onTermClick,
+      terms: () => app.terms,
+    });
+    app.highlighter.observe(dom.scroll);
+    app.highlighter.bind(dom.scroll);
+    rebuildTerms();
+    loadFolderCards(libraryId).catch(console.error);
+
+    updateZoomLabel();
+    dom.loading.hidden = true;
+
+    // First paint happens after layout settles so rectangles are accurate.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        app.highlighter?.paintAll();
+        refreshStudyChrome();
+      });
+    });
+
+    if (contentChanged) {
+      toast(
+        'This file changed since you last annotated it. Highlights were re-anchored by text match.',
+        'info',
+        7000
+      );
+    }
+
+    render();
+
+    app.viewer
+      .getSections()
+      .then((sections) => {
+        app.sections = sections;
+        if (state.tab === 'summary') render();
+        // HTML/DOCX have no pages, so study section by section from the top.
+        if (doc.docType !== 'pdf') app.autoStudy?.enqueueAll(htmlUnits(sections));
+      })
+      .catch(console.error);
+
+    if (app.settings.autoOverview && !state.sidecar.summary.overview && app.settings.hasApiKey) {
+      generateOverview().catch(console.error);
+    }
+
+    // Sweep the whole document rather than only what gets scrolled past, so
+    // no page is left unstudied just because it went by quickly.
+    if (doc.docType === 'pdf' && app.settings.autoStudy && app.settings.hasApiKey) {
+      app.autoStudy?.enqueueAll(sweepUnits());
+    }
+  } catch (err) {
+    dom.loading.hidden = true;
+    toast(err.message, 'error', 8000);
+    dom.btnHome.click();
+  }
+}
+
+/* ---------------- auto-study units ---------------- */
+
+function pdfUnit(scope) {
+  const page = Number(String(scope).split(':')[1]);
+  return {
+    key: scope,
+    scope,
+    label: `p. ${page}`,
+    getText: () => app.viewer.scopeText(scope),
+  };
+}
+
+function htmlUnits(sections) {
+  return sections.map((section) => ({
+    key: `section:${section.id}`,
+    scope: 'body',
+    label: section.title,
+    window: { start: section.start, end: section.end },
+    getText: () => app.viewer.scopeText('body'),
+  }));
+}
+
+/** What the per-page chrome shows: counts, failure, or in-flight state. */
+function pageStudyInfo(scope) {
+  const entry = getStudyEntry(scope);
+  const busy = app.autoStudy?.currentKey?.() === scope;
+  const queued = !busy && Boolean(app.autoStudy?.isQueued?.(scope));
+  return {
+    studied: Boolean(entry) && !entry.error,
+    error: entry?.error ?? null,
+    vocab: entry?.vocab ?? 0,
+    cards: entry?.cards ?? 0,
+    facts: entry?.facts ?? 0,
+    busy,
+    queued,
+  };
+}
+
+function refreshStudyChrome() {
+  app.viewer?.refreshStudyChrome?.();
+}
+
+/**
+ * Discard what auto-study put on one page and study it again. Only items
+ * tagged `auto` are removed — your own highlights and cards on that page stay.
+ */
+async function retryPageStudy(scope) {
+  if (!requireKey()) return;
+  if (app.autoStudy?.currentKey?.() === scope) return;
+
+  const removed = clearAutoStudyForScope(scope);
+  forgetStudied(scope);
+  app.highlighter?.paintScope(scope);
+
+  if (removed.annotations || removed.flashcards) {
+    toast(
+      `Cleared ${removed.annotations} highlight${removed.annotations === 1 ? '' : 's'} and ` +
+        `${removed.flashcards} card${removed.flashcards === 1 ? '' : 's'} from ${app.viewer.labelFor(scope)}.`
+    );
+  }
+
+  app.autoStudy.enqueue(pdfUnit(scope), { front: true, force: true });
+  refreshStudyChrome();
+  render();
+}
+
+/**
+ * Every page worth studying, in reading order, capped so a long book doesn't
+ * queue hundreds of requests. Already-studied pages are skipped by the queue.
+ */
+function sweepUnits() {
+  const cap = Math.max(1, Number(app.settings.autoStudyMaxPages) || 60);
+  const scopes = app.viewer.listScopes();
+  const pending = scopes.filter((scope) => !isStudied(scope));
+  if (pending.length > cap) {
+    toast(
+      `Auto-study is capped at ${cap} pages per document (${pending.length} are unstudied). ` +
+        'Raise the cap in Settings, or use Study document again later.',
+      'info',
+      7000
+    );
+  }
+  return pending.slice(0, cap).map(pdfUnit);
+}
+
+function allUnits() {
+  if (!app.viewer) return [];
+  if (app.viewer.type === 'pdf') return app.viewer.listScopes().map(pdfUnit);
+  return htmlUnits(app.sections ?? []);
+}
+
+/** Study every unit that hasn't been studied yet, without waiting for scrolling. */
+function studyDocument() {
+  if (!requireKey()) return;
+  if (!app.settings.autoStudy) {
+    toast('Auto-study is turned off in Settings.', 'error', 5000);
+    return;
+  }
+  app.autoStudy.enqueueAll(allUnits());
+  if (app.autoStudy.pending() === 0) toast('Every part of this document has already been studied.');
+}
+
+/** Re-queue the pages that failed, after the user has had a chance to switch models. */
+function retryFailedStudy() {
+  if (!requireKey()) return;
+  const failures = studyFailures();
+  if (failures.length === 0) return;
+  clearStudyFailures();
+  const units = failures.map((failure) =>
+    app.viewer.type === 'pdf'
+      ? pdfUnit(failure.key)
+      : (app.sections ?? [])
+          .map((section) => htmlUnits([section])[0])
+          .find((unit) => unit.key === failure.key)
+  );
+  app.autoStudy.enqueueAll(units.filter(Boolean));
+  render();
+}
+
+/** Continue with pages left over when the last run stopped. */
+function resumeStudy() {
+  if (!requireKey()) return;
+  const count = app.autoStudy?.resume() ?? 0;
+  if (count === 0) toast('Nothing left over to resume.');
+  render();
+}
+
+/** Stop auto-study after the page in flight. */
+function stopStudy() {
+  app.autoStudy?.stop();
+  toast('Auto-study stopped. Pages already studied are kept.');
+  render();
+}
+
+/** Re-run the study pass on everything (existing highlights and cards are kept and deduped against). */
+function studyAgain() {
+  if (!requireKey()) return;
+  app.autoStudy.forceAll(allUnits());
+}
+
+/** Progress pill for background work on the document (OCR of scanned pages). */
+function showViewerStatus(status) {
+  if (!status) {
+    dom.status.hidden = true;
+    return;
+  }
+  // Any status change can affect the per-page chrome (busy / queued / counts).
+  refreshStudyChrome();
+  if (status.kind === 'chrome') return;
+  if (status.kind === 'scanned') {
+    toast('This PDF is a scan with no text layer — recognizing the text so you can highlight it.', 'info', 6000);
+    return;
+  }
+  if (status.kind === 'ocr') {
+    dom.status.textContent =
+      status.pending > 1
+        ? `Recognizing text · page ${status.page} (${status.pending} queued)`
+        : `Recognizing text · page ${status.page} of ${status.total}`;
+    dom.status.hidden = false;
+  } else if (status.kind === 'ocr-done' && status.pending <= 0) {
+    dom.status.hidden = true;
+  } else if (status.kind === 'study') {
+    dom.status.textContent =
+      status.pending > 0
+        ? `Studying ${status.label} (${status.pending} more queued)`
+        : `Studying ${status.label}`;
+    dom.status.hidden = false;
+  } else if (status.kind === 'summary') {
+    dom.status.textContent = `Summarizing ${status.label} (${status.step} of ${status.total})`;
+    dom.status.hidden = false;
+  } else if (status.kind === 'summary-synthesis') {
+    dom.status.textContent = `Writing the overview from ${status.total} excerpts`;
+    dom.status.hidden = false;
+  } else if (status.kind === 'study-done') {
+    dom.status.hidden = true;
+    // Every page label is derived from the ledger, so refresh them together
+    // with the run's own summary — otherwise a page can be left saying
+    // "Studying…" or "queued" after the run that owned it has ended.
+    refreshStudyChrome();
+    const { totals, failed, stoppedBy, cancelled, deferred } = status;
+    if (deferred > 0 && !cancelled) {
+      toast(`${deferred} page${deferred === 1 ? '' : 's'} are still waiting — use “Resume” in Notes.`, 'info', 6000);
+    }
+    if (stoppedBy) {
+      toast(stoppedBy, 'error', 9000);
+    }
+    if (cancelled) {
+      /* the stop toast already said so */
+    } else if (totals.units > 0) {
+      toast(
+        `Studied ${totals.units} ${app.viewer?.type === 'pdf' ? 'page' : 'section'}${totals.units === 1 ? '' : 's'}: ` +
+          `${totals.vocab} vocabulary card${totals.vocab === 1 ? '' : 's'}, ${totals.facts} fact${totals.facts === 1 ? '' : 's'} highlighted, ${totals.cards} fact card${totals.cards === 1 ? '' : 's'}` +
+          (totals.duplicates ? ` · ${totals.duplicates} already covered` : '') +
+          (failed ? ` · ${failed} failed` : ''),
+        'info',
+        6000
+      );
+    } else if (failed) {
+      toast(`Auto-study failed on ${failed} part${failed === 1 ? '' : 's'} — see the console for details.`, 'error', 6000);
+    }
+  }
+}
+
+function changeZoom(delta) {
+  if (!app.viewer) return;
+  app.viewer.setZoom(app.viewer.getZoom() + delta).then(() => {
+    updateZoomLabel();
+    app.highlighter?.repaint();
+  });
+}
+
+function updateZoomLabel() {
+  if (!app.viewer) return;
+  dom.zoomLevel.textContent = `${Math.round(app.viewer.getZoom() * 100)}%`;
+}
+
+/* ------------------------------------------------------------------ */
+/* selection                                                           */
+/* ------------------------------------------------------------------ */
+
+function wireSelection() {
+  dom.scroll.addEventListener('mouseup', () => setTimeout(captureSelection, 0));
+  dom.scroll.addEventListener('keyup', () => setTimeout(captureSelection, 0));
+  dom.scroll.addEventListener('scroll', hideToolbar, { passive: true });
+  dom.scroll.addEventListener(
+    'scroll',
+    () => {
+      closeHighlightMenu();
+      hideTermTip();
+    },
+    { passive: true }
+  );
+  document.addEventListener('mousedown', (event) => {
+    if (!dom.toolbar.contains(event.target)) hideToolbar();
+  });
+}
+
+function captureSelection() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+    hideToolbar();
+    return;
+  }
+
+  const range = selection.getRangeAt(0);
+  if (!dom.scroll.contains(range.commonAncestorContainer)) {
+    hideToolbar();
+    return;
+  }
+
+  const scope = app.viewer?.scopeForNode(range.startContainer);
+  if (!scope) {
+    hideToolbar();
+    return;
+  }
+
+  const index = app.viewer.scopeIndex(scope);
+  if (!index) {
+    hideToolbar();
+    return;
+  }
+
+  const selector = describeRange(index, range);
+  if (!selector.exact.trim()) {
+    hideToolbar();
+    return;
+  }
+
+  app.pendingSelection = { scope, selector };
+  showToolbar(range);
+}
+
+function showToolbar(range) {
+  const rect = range.getBoundingClientRect();
+  dom.toolbar.hidden = false;
+  const width = dom.toolbar.offsetWidth;
+  const left = Math.min(
+    Math.max(8, rect.left + rect.width / 2 - width / 2),
+    window.innerWidth - width - 8
+  );
+  const top = rect.top - dom.toolbar.offsetHeight - 8;
+  dom.toolbar.style.left = `${left}px`;
+  dom.toolbar.style.top = `${top < 8 ? rect.bottom + 8 : top}px`;
+}
+
+function hideToolbar() {
+  dom.toolbar.hidden = true;
+  app.pendingSelection = null;
+}
+
+function clearSelection() {
+  window.getSelection()?.removeAllRanges();
+  hideToolbar();
+}
+
+function commitHighlight(color, extra = {}) {
+  const pending = app.pendingSelection;
+  if (!pending) return null;
+  const annotation = addAnnotation({
+    scope: pending.scope,
+    selector: pending.selector,
+    color,
+    pageLabel: app.viewer.labelFor(pending.scope),
+    ...extra,
+  });
+  clearSelection();
+  app.highlighter?.paintScope(annotation.scope);
+  return annotation;
+}
+
+dom.toolbar?.addEventListener('click', async (event) => {
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  if (!action) return;
+
+  const defaultColor = app.settings.highlightColors?.[0] ?? 'yellow';
+
+  if (action === 'note') {
+    const annotation = commitHighlight(defaultColor);
+    if (annotation) {
+      state.activeAnnotationId = annotation.id;
+      state.tab = 'notes';
+      render();
+      setTimeout(() => {
+        document.querySelector('.anno.is-active .link-btn')?.click();
+      }, 60);
+    }
+  } else if (action === 'card') {
+    const annotation = commitHighlight(defaultColor);
+    if (annotation) await createCardFromAnnotation(annotation.id);
+  } else if (action === 'explain') {
+    const annotation = commitHighlight(defaultColor);
+    if (annotation) await askAbout(annotation.id);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* actions                                                             */
+/* ------------------------------------------------------------------ */
+
+async function focusAnnotation(id) {
+  state.activeAnnotationId = id;
+  state.tab = 'notes';
+  render();
+  await app.highlighter?.scrollToAnnotation(id);
+  app.highlighter?.repaint();
+}
+
+/** Switch to the Flashcards tab and bring one card into view. */
+function focusCard(cardId) {
+  app.cardSearch = '';
+  state.tab = 'cards';
+  render();
+  const node = dom.panels.cards.querySelector(`.card-item[data-id="${cardId}"]`);
+  if (!node) return;
+  node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  node.classList.add('is-flash');
+  setTimeout(() => node.classList.remove('is-flash'), 1400);
+}
+
+/* ---------------- highlight menu ---------------- */
+
+function onHighlightClick(id, at) {
+  const annotation = getAnnotation(id);
+  if (!annotation) return;
+  hideTermTip();
+
+  const card = (state.sidecar?.flashcards ?? []).find((item) => item.annotationId === id) ?? null;
+  openHighlightMenu(annotation, at, {
+    colors: app.settings.highlightColors ?? ['yellow'],
+    card,
+    onColor: (color) => {
+      updateAnnotation(id, { color });
+    },
+    onCard: () => createCardFromAnnotation(id),
+    onOpenCard: (linked) => focusCard(linked.id),
+    onNote: async () => {
+      await focusAnnotation(id);
+      if (!annotation.note?.trim()) {
+        setTimeout(() => document.querySelector('.anno.is-active .link-btn')?.click(), 60);
+      }
+    },
+    onDelete: () => {
+      removeAnnotation(id);
+      toast(card ? 'Highlight removed. Its flashcard was kept.' : 'Highlight removed.');
+    },
+  });
+}
+
+/* ---------------- known terms ---------------- */
+
+function rebuildTerms() {
+  if (!state.doc) {
+    app.terms = [];
+    return;
+  }
+  app.terms = buildTermIndex({
+    local: state.sidecar?.flashcards ?? [],
+    localReading: { id: state.doc.libraryId, name: state.doc.name },
+    folderReadings: app.folderCards,
+  });
+}
+
+/** Cards from every reading that shares a folder with this one. */
+async function loadFolderCards(libraryId) {
+  const folders = await window.api.folders.forReading(libraryId);
+  const seen = new Map();
+  for (const folder of folders) {
+    const aggregate = await window.api.folders.aggregate(folder.id);
+    for (const reading of aggregate.readings) {
+      if (reading.id === libraryId || seen.has(reading.id)) continue;
+      seen.set(reading.id, { id: reading.id, name: reading.name, flashcards: reading.flashcards ?? [] });
+    }
+  }
+  if (state.doc?.libraryId !== libraryId) return; // the user moved on meanwhile
+  app.folderCards = [...seen.values()];
+  rebuildTerms();
+  app.highlighter?.repaint();
+}
+
+function onTermHover(occurrence, node) {
+  if (occurrence) showTermTip(occurrence, node);
+  else hideTermTip();
+}
+
+function onTermClick(occurrence) {
+  hideTermTip();
+  if (occurrence.term.local) focusCard(occurrence.term.cardId);
+  else toast(`“${occurrence.term.front}” has a card in ${occurrence.term.readingName}.`);
+}
+
+function refreshHighlights() {
+  app.highlighter?.repaint();
+  render();
+}
+
+async function createCardFromAnnotation(annotationId) {
+  const annotation = getAnnotation(annotationId);
+  if (!annotation) return;
+
+  const front = annotation.selector.exact.trim();
+
+  // Making a second "Super PACs" card when "Super PAC" is already in the deck
+  // helps nobody; open the one you have instead.
+  const existing = createDuplicateIndex(
+    (state.sidecar?.flashcards ?? []).map((card) => ({
+      ...card,
+      kind: card.tags?.includes('vocab') ? 'term' : 'card',
+    }))
+  ).find({ front, back: annotation.note ?? '' }, { kinds: ['term', 'card'] });
+  if (existing?.reason === 'same-term') {
+    focusCard(existing.card.id);
+    toast(`You already have a card for “${truncate(existing.card.front, 40)}”.`);
+    return;
+  }
+
+  const card = addFlashcard({
+    front,
+    back: '',
+    annotationId,
+    source: annotation.pageLabel ?? '',
+    tags: [],
+  });
+
+  state.tab = 'cards';
+  render();
+  toast('Card created — write the back, or use “Draft back”.');
+
+  if (app.settings.hasApiKey) {
+    const text = await draftCardBack(card);
+    if (text) {
+      const fresh = state.sidecar.flashcards.find((item) => item.id === card.id);
+      if (fresh && !fresh.back) {
+        fresh.back = text;
+        render();
+      }
+    }
+  }
+}
+
+/** A blank card, unattached to any highlight; the cursor lands in the front. */
+function newCard() {
+  if (!state.sidecar) return;
+  const card = addFlashcard({ front: '', back: '', annotationId: null, source: '', tags: [] });
+  state.tab = 'cards';
+  render();
+  requestAnimationFrame(() => {
+    const node = dom.panels.cards.querySelector(`.card-item[data-id="${card.id}"]`);
+    node?.scrollIntoView({ block: 'center' });
+    node?.querySelector('.card-text')?.focus();
+  });
+}
+
+async function draftCardBack(card) {
+  if (!requireKey()) return null;
+  try {
+    const annotation = card.annotationId ? getAnnotation(card.annotationId) : null;
+    const context = annotation ? await contextAround(annotation) : await app.viewer.getFullText();
+    const result = await window.api.ai.define({
+      term: card.front,
+      context: truncate(context, 8000),
+      docTitle: state.doc.name,
+    });
+    return result.text;
+  } catch (err) {
+    toast(err.message, 'error', 7000);
+    return null;
+  }
+}
+
+/** A window of text around an annotation, for grounding AI answers. */
+async function contextAround(annotation, radius = 1800) {
+  const text = await app.viewer.scopeText(annotation.scope);
+  const start = Math.max(0, (annotation.selector.start ?? 0) - radius);
+  const end = Math.min(text.length, (annotation.selector.end ?? 0) + radius);
+  return text.slice(start, end);
+}
+
+async function askAbout(annotationId) {
+  const annotation = getAnnotation(annotationId);
+  if (!annotation) return;
+  const key = `annotation:${annotationId}`;
+  app.activeConversationKey = key;
+  state.tab = 'ask';
+
+  if (!getConversation(key)) {
+    upsertConversation(key, {
+      annotationId,
+      passage: annotation.selector.exact,
+      messages: [],
+    });
+  }
+  render();
+
+  const conversation = getConversation(key);
+  if (conversation.messages.length === 0) {
+    await ask(null, conversation);
+  }
+}
+
+async function ask(question, conversation) {
+  if (!requireKey()) return;
+
+  let target = conversation;
+  if (!target) {
+    const key = `document:${uid('q')}`;
+    target = upsertConversation(key, { passage: '', messages: [] });
+    app.activeConversationKey = key;
+  }
+
+  const priorMessages = [...target.messages];
+  if (question) {
+    priorMessages.push({ role: 'user', content: question });
+    upsertConversation(target.key, { messages: priorMessages });
+  }
+
+  app.pending.chat = true;
+  state.tab = 'ask';
+  render();
+
+  try {
+    const passage = target.passage
+      ? await passageContext(target)
+      : truncate(await app.viewer.getFullText(), app.settings.maxContextChars);
+
+    const result = await window.api.ai.explain({
+      docTitle: state.doc.name,
+      passage,
+      question,
+      history: target.messages,
+    });
+
+    upsertConversation(target.key, {
+      messages: [...priorMessages, { role: 'assistant', content: result.text }],
+    });
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  } finally {
+    app.pending.chat = false;
+    render();
+  }
+}
+
+async function passageContext(conversation) {
+  const annotation = conversation.annotationId ? getAnnotation(conversation.annotationId) : null;
+  if (!annotation) return conversation.passage;
+  try {
+    return await contextAround(annotation, 1200);
+  } catch {
+    return conversation.passage;
+  }
+}
+
+/* ---------------- summaries ---------------- */
+
+function requireKey() {
+  if (app.settings.hasApiKey) return true;
+  toast('Add an OpenRouter API key in Settings first (⌘,).', 'error', 6000);
+  return false;
+}
+
+/**
+ * Contiguous chunks covering the whole document, each with the text to digest.
+ * PDFs chunk by page range; HTML/DOCX by runs of heading sections.
+ */
+async function summaryChunks() {
+  if (app.viewer.type === 'pdf') {
+    return planPageChunks(app.viewer.pageCount).map((chunk) => ({
+      label: chunk.label,
+      meta: chunk,
+      getText: async () => {
+        const pages = [];
+        for (let n = chunk.from; n <= chunk.to; n += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          pages.push(`[page ${n}]\n${await app.viewer.scopeText(`page:${n}`)}`);
+        }
+        return pages.join('\n\n');
+      },
+    }));
+  }
+
+  const sections = app.sections?.length ? app.sections : await app.viewer.getSections();
+  const body = await app.viewer.scopeText('body');
+  return planSectionChunks(sections).map((chunk) => ({
+    label: chunk.label,
+    meta: chunk,
+    getText: async () => body.slice(chunk.start, chunk.end),
+  }));
+}
+
+/**
+ * Whole-document summary. Short documents go in one prompt; longer ones are
+ * digested chunk by chunk and then synthesized, so the result reflects the
+ * last page as much as the first — a single 20-page prompt gets skimmed.
+ */
+async function generateOverview({ force = false } = {}) {
+  if (!requireKey()) return;
+  if (!force && state.sidecar.summary.overview) return;
+  if (app.pending.overview) return;
+
+  app.pending.overview = true;
+  render();
+  try {
+    const fullText = await app.viewer.getFullText();
+
+    if (fullText.length <= SINGLE_SHOT_MAX_CHARS) {
+      const result = await window.api.ai.overview({
+        title: state.doc.name,
+        docType: state.doc.docType,
+        text: fullText,
+      });
+      setOverview({
+        text: result.text,
+        model: result.model,
+        createdAt: new Date().toISOString(),
+        method: 'single',
+      });
+      return;
+    }
+
+    const chunks = await summaryChunks();
+    const digests = [];
+    for (const [index, chunk] of chunks.entries()) {
+      showViewerStatus({
+        kind: 'summary',
+        label: chunk.label,
+        step: index + 1,
+        total: chunks.length,
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const text = await chunk.getText();
+      if (text.replace(/\s+/g, '').length < 60) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const digest = await window.api.ai.digest({
+        docTitle: state.doc.name,
+        label: chunk.label,
+        text,
+      });
+      digests.push(digest);
+      app.pending.overviewProgress = { done: digests.length, total: chunks.length };
+      render();
+    }
+
+    if (digests.length === 0) throw new Error('There was no readable text to summarize.');
+
+    showViewerStatus({ kind: 'summary-synthesis', total: digests.length });
+    const result = await window.api.ai.overviewFrom({
+      title: state.doc.name,
+      docType: state.doc.docType,
+      digests: digests.map((digest) => ({ label: digest.label, text: digest.text })),
+    });
+
+    setOverview({
+      text: result.text,
+      model: result.model,
+      createdAt: new Date().toISOString(),
+      method: 'map-reduce',
+      coverage: describeCoverage(chunks.map((chunk) => chunk.meta)),
+    });
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  } finally {
+    app.pending.overview = false;
+    app.pending.overviewProgress = null;
+    showViewerStatus(null);
+    render();
+  }
+}
+
+async function generateSection(section, { force = false } = {}) {
+  if (!requireKey()) return;
+  if (!force && getSectionSummary(section.id)) return;
+  if (app.pending.sections.has(section.id)) return;
+
+  app.pending.sections.add(section.id);
+  render();
+  try {
+    const text = await app.viewer.getSectionText(section);
+    const result = await window.api.ai.section({
+      title: state.doc.name,
+      sectionTitle: section.title,
+      text,
+    });
+    setSectionSummary(section.id, {
+      title: section.title,
+      text: result.text,
+      model: result.model,
+    });
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  } finally {
+    app.pending.sections.delete(section.id);
+    render();
+  }
+}
+
+async function goToSection(section) {
+  if (section.scope) {
+    await app.viewer.scrollToScope(section.scope);
+  }
+  if (section.el?.scrollIntoView) {
+    section.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+}
+
+/* ---------------- quiz ---------------- */
+
+function quizPreview() {
+  if (!app.viewer || !state.sidecar) return null;
+  return previewQuiz(app.viewer, app.sections ?? [], app.quizView.requested ?? 10);
+}
+
+async function startQuizGeneration() {
+  if (!requireKey()) return;
+  const preview = quizPreview();
+  if (!preview || preview.units.length === 0) {
+    toast('There are no notes to build a quiz from yet.', 'error', 5000);
+    return;
+  }
+
+  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null };
+  render();
+
+  try {
+    const quiz = await createQuiz({
+      viewer: app.viewer,
+      sections: app.sections ?? [],
+      requested: app.quizView.requested ?? preview.plan.total,
+      onProgress: (progress) => {
+        app.quizView.progress = progress;
+        render();
+      },
+    });
+
+    if (!quiz) {
+      toast('There are no notes to build a quiz from yet.', 'error', 5000);
+      app.quizView = { mode: 'setup', requested: app.quizView.requested, answers: {} };
+      return;
+    }
+
+    const uncovered = quiz.coverage.filter((slot) => slot.asked === 0);
+    if (uncovered.length > 0) {
+      toast(
+        `Quiz ready, but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
+          uncovered.map((slot) => slot.label).join(', '),
+        'error',
+        8000
+      );
+    } else {
+      toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} parts.`);
+    }
+
+    app.quizView = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+    app.quizView = { mode: 'setup', requested: app.quizView.requested, answers: {} };
+  } finally {
+    render();
+  }
+}
+
+function finishQuiz() {
+  const quiz = getQuiz(app.quizView.quizId);
+  if (!quiz) return;
+  const attempt = scoreAttempt(quiz, app.quizView.answers);
+  recordAttempt(quiz.id, attempt);
+  app.quizView = { mode: 'results', quizId: quiz.id, attempt };
+  render();
+}
+
+function retakeQuiz(quizId) {
+  app.quizView = { mode: 'taking', quizId, index: 0, answers: {} };
+  state.tab = 'quiz';
+  render();
+}
+
+/** Jump to the first note a question was drawn from. */
+async function showQuizSource(question) {
+  const id = (question.sourceIds ?? []).find((candidate) => getAnnotation(candidate));
+  if (!id) {
+    toast('The notes behind this question are no longer in the document.', 'error', 5000);
+    return;
+  }
+  await focusAnnotation(id);
+}
+
+/* ---------------- export ---------------- */
+
+async function exportAnki() {
+  const cards = state.sidecar?.flashcards ?? [];
+  if (cards.length === 0) {
+    toast('No flashcards to export yet.', 'error');
+    return;
+  }
+
+  const baseName = state.doc.name.replace(/\.[^.]+$/, '');
+  const outPath = await window.api.saveFileDialog({
+    defaultName: `${baseName}.apkg`,
+    extension: 'apkg',
+    label: 'Anki deck',
+  });
+  if (!outPath) return;
+
+  try {
+    const result = await window.api.exportAnki({
+      outPath,
+      deckName: baseName,
+      extraTags: ['marginalia'],
+      cards: cards.map((card) => ({
+        front: card.front,
+        back: card.back,
+        source: [state.doc.name, card.source].filter(Boolean).join(' · '),
+        tags: card.tags ?? [],
+      })),
+    });
+    const skipped = result.skipped.length ? `, ${result.skipped.length} skipped (no front)` : '';
+    toast(`Exported ${result.exported} cards to “${result.deck}”${skipped}.`, 'info', 6000);
+    window.api.showItemInFolder(result.path);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Store events arrive in bursts — a studied page adds a dozen annotations and
+ * cards one at a time, each emitting. Rebuilding the term index, repainting
+ * and re-rendering the sidebar once per event is what made the window lock up,
+ * so the work is collapsed into a single animation frame.
+ */
+let pending = null;
+
+function runPendingWork() {
+  if (!pending) return;
+  const work = pending;
+  pending = null;
+  cancelAnimationFrame(work.frame);
+  clearTimeout(work.timer);
+  if (work.terms) rebuildTerms();
+  app.highlighter?.repaint();
+  render();
+}
+
+function onStoreChange(_state, reason) {
+  pending = pending ?? { terms: false, frame: null, timer: null };
+  if (reason === 'flashcards') pending.terms = true;
+  if (pending.frame !== null || pending.timer !== null) return;
+
+  // A frame and a timer: a minimised window is given no frames, and the one
+  // requested on the way out never arrives. Without the timer this latched,
+  // and the sidebar stopped redrawing for the rest of the session.
+  pending.frame = requestAnimationFrame(runPendingWork);
+  pending.timer = setTimeout(runPendingWork, 250);
+}
+
+/** Coming back from minimised: do whatever was waiting, now. */
+function onWindowVisible() {
+  if (document.visibilityState === 'hidden') return;
+  runPendingWork();
+  app.highlighter?.flush();
+  refreshStudyChrome();
+}
+
+document.addEventListener('visibilitychange', onWindowVisible);
+window.addEventListener('focus', onWindowVisible);
+
+function render() {
+  if (!dom.folder.hidden) renderFolder(dom.folder, app);
+  if (!state.sidecar) return;
+
+  dom.countNotes.textContent = String(state.sidecar.annotations.length);
+  dom.countCards.textContent = String(state.sidecar.flashcards.length);
+  dom.countQuiz.textContent = String((state.sidecar.quizzes ?? []).length);
+
+  for (const tab of document.querySelectorAll('.tab')) {
+    tab.classList.toggle('is-active', tab.dataset.tab === state.tab);
+  }
+  for (const panel of document.querySelectorAll('.panel')) {
+    panel.classList.toggle('is-active', panel.dataset.panel === state.tab);
+  }
+
+  if (state.tab === 'notes') renderNotes(dom.panels.notes, app);
+  else if (state.tab === 'cards') renderCards(dom.panels.cards, app);
+  else if (state.tab === 'summary') renderSummary(dom.panels.summary, app);
+  else if (state.tab === 'quiz') renderQuiz(dom.panels.quiz, app);
+  else if (state.tab === 'ask') renderAsk(dom.panels.ask, app);
+}
+
+app.ask = ask;
+
+boot().catch((err) => {
+  console.error(err);
+  toast(`Startup failed: ${err.message}`, 'error', 10000);
+});
