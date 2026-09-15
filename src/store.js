@@ -81,9 +81,14 @@ export function closeDocument() {
 
 /* ---------------- annotations ---------------- */
 
-export function addAnnotation({ scope, selector, color, note = '', pageLabel = null, tags = [] }) {
+/**
+ * The annotation shape, without touching state. Background-study builds the
+ * same objects for a document that isn't open; `addAnnotation` is the
+ * open-document path that also persists and notifies.
+ */
+export function buildAnnotation({ scope, selector, color, note = '', pageLabel = null, tags = [] }) {
   const now = new Date().toISOString();
-  const annotation = {
+  return {
     id: uid('hl'),
     scope,
     selector,
@@ -94,6 +99,10 @@ export function addAnnotation({ scope, selector, color, note = '', pageLabel = n
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export function addAnnotation(fields) {
+  const annotation = buildAnnotation(fields);
   state.sidecar.annotations.push(annotation);
   persist();
   emit('annotations');
@@ -128,9 +137,10 @@ export function removeAnnotation(id) {
 
 /* ---------------- flashcards ---------------- */
 
-export function addFlashcard({ front, back = '', annotationId = null, source = '', tags = [] }) {
+/** Same split as annotations: the shape builder, then the open-document path. */
+export function buildFlashcard({ front, back = '', annotationId = null, source = '', tags = [] }) {
   const now = new Date().toISOString();
-  const card = {
+  return {
     id: uid('fc'),
     front,
     back,
@@ -140,6 +150,10 @@ export function addFlashcard({ front, back = '', annotationId = null, source = '
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export function addFlashcard(fields) {
+  const card = buildFlashcard(fields);
   state.sidecar.flashcards.push(card);
   persist();
   emit('flashcards');

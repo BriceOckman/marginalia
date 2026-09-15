@@ -10,8 +10,22 @@
  * Units are processed one at a time (free models are rate-limited), each is
  * recorded in the sidecar so it's never re-studied, and terms are deduped
  * across the whole document so a word gets one card, not one per page.
+ *
+ * The study loop is decoupled from the open document through a "target":
+ * the default target is the document on screen, and background-study supplies
+ * a target for a document that was never opened. Each `createAutoStudy`
+ * instance owns its own queue and its own attempt tokens, so a foreground
+ * run and a background run can never write over each other.
  */
-import { state, addAnnotation, addFlashcard, markStudied, markFailed, isStudied } from './store.js';
+import {
+  state,
+  addAnnotation,
+  addFlashcard,
+  markStudied,
+  markFailed,
+  isStudied,
+  persistNow,
+} from './store.js';
 import { findPhrase, selectorFromText } from './anchor/text.js';
 import { resolveCards } from './cardcount.js';
 import { createDuplicateIndex, coveredSubjects } from './dedupe.js';
@@ -29,7 +43,40 @@ const UNIT_TIMEOUT_MS = 240000;
 /** Give up on the document after this many units fail back-to-back. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 
-export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEOUT_MS } = {}) {
+/**
+ * A study target answers "where do results go and what counts as done".
+ * The open-document target below preserves the historical behavior; see
+ * bgstudy.js for the background target.
+ */
+export function openDocumentTarget() {
+  return {
+    enabled: () => Boolean(state.doc && state.settings?.autoStudy && state.settings?.hasApiKey),
+    docTitle: () => state.doc.name,
+    maxCards: () =>
+      resolveCards({
+        override: state.sidecar?.studyOptions?.cardsPerPage,
+        fallback: state.settings?.autoStudyMaxCards,
+      }),
+    coverage: () =>
+      coveredSubjects([
+        ...(state.sidecar?.flashcards ?? []),
+        ...(state.sidecar?.annotations ?? [])
+          .filter((annotation) => annotation.tags?.includes('vocab'))
+          .map((annotation) => ({ front: annotation.selector?.exact ?? '' })),
+      ]),
+    isStudied: (key) => isStudied(key),
+    markStudied: (key, info) => markStudied(key, info),
+    markFailed: (key, info) => markFailed(key, info),
+    annotations: () => state.sidecar?.annotations ?? [],
+    flashcards: () => state.sidecar?.flashcards ?? [],
+    addAnnotation: (fields) => addAnnotation(fields),
+    addFlashcard: (fields) => addFlashcard(fields),
+    flush: () => persistNow(),
+  };
+}
+
+export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEOUT_MS, target = null, beforeUnit = null } = {}) {
+  const studyTarget = target ?? openDocumentTarget();
   const queue = [];
   const queued = new Set();
   let running = false;
@@ -56,7 +103,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
    */
   function existingIndex() {
     const cards = [];
-    for (const card of state.sidecar?.flashcards ?? []) {
+    for (const card of studyTarget.flashcards()) {
       if (card.front) {
         cards.push({
           id: card.id,
@@ -66,7 +113,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
         });
       }
     }
-    for (const annotation of state.sidecar?.annotations ?? []) {
+    for (const annotation of studyTarget.annotations()) {
       const exact = annotation.selector?.exact ?? '';
       if (!exact) continue;
       if (annotation.tags?.includes('vocab')) {
@@ -81,7 +128,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
 
   function existingQuotes() {
     const quotes = new Set();
-    for (const annotation of state.sidecar?.annotations ?? []) {
+    for (const annotation of studyTarget.annotations()) {
       quotes.add(annotation.selector.exact.replace(/\s+/g, ' ').trim().toLowerCase());
     }
     return quotes;
@@ -114,7 +161,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
       const start = windowStart + hit.start;
       const end = windowStart + hit.end;
       const selector = selectorFromText(text, start, end);
-      const annotation = addAnnotation({
+      const annotation = studyTarget.addAnnotation({
         scope: unit.scope,
         selector,
         color: VOCAB_COLOR,
@@ -124,7 +171,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
       });
       // The kind rides along as a tag, so "person" or "event" in the card
       // search finds every card of that kind.
-      addFlashcard({
+      studyTarget.addFlashcard({
         front: selector.exact,
         back: definition,
         annotationId: annotation.id,
@@ -149,7 +196,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
         duplicates += 1;
         continue;
       }
-      const annotation = addAnnotation({
+      const annotation = studyTarget.addAnnotation({
         scope: unit.scope,
         selector,
         color: FACT_COLOR,
@@ -174,7 +221,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
           duplicates += 1;
           continue;
         }
-        addFlashcard({
+        studyTarget.addFlashcard({
           front,
           back,
           annotationId: annotation.id,
@@ -205,7 +252,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
     const text = await unit.getText();
     if (!isCurrentAttempt(unit, token, mySession)) return null;
     if (!text || text.replace(/\s+/g, '').length < 80) {
-      markStudied(unit.key, { skipped: 'too short' });
+      studyTarget.markStudied(unit.key, { skipped: 'too short' });
       return { vocab: 0, facts: 0, cards: 0, duplicates: 0 };
     }
 
@@ -214,29 +261,21 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
     const unitText = text.slice(windowStart, windowEnd);
 
     const items = await window.api.ai.study({
-      docTitle: state.doc.name,
+      docTitle: studyTarget.docTitle(),
       unitLabel: unit.label ?? unit.key,
       text: unitText,
       // This reading's own choice when it has one, else the Settings default.
-      maxCards: resolveCards({
-        override: state.sidecar?.studyOptions?.cardsPerPage,
-        fallback: state.settings?.autoStudyMaxCards,
-      }),
+      maxCards: studyTarget.maxCards(),
       // Cheapest deduplication of all: tell the model what the deck already
       // covers so it proposes something new instead of repeats we discard.
-      covered: coveredSubjects([
-        ...(state.sidecar?.flashcards ?? []),
-        ...(state.sidecar?.annotations ?? [])
-          .filter((annotation) => annotation.tags?.includes('vocab'))
-          .map((annotation) => ({ front: annotation.selector?.exact ?? '' })),
-      ]),
+      covered: studyTarget.coverage(),
     });
     // The request may have outlived its attempt: the queue timed it out and
     // moved on, and the page may since have been studied by a newer one.
     if (!isCurrentAttempt(unit, token, mySession)) return null;
 
     const result = apply(unit, items, text);
-    markStudied(unit.key, {
+    studyTarget.markStudied(unit.key, {
       label: unit.label,
       model: items.model,
       vocab: result.vocab,
@@ -282,9 +321,15 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
 
     try {
       while (queue.length > 0 && !cancelled && mySession === session) {
+        // Background runs wait here until the foreground is idle: the page
+        // in flight always wraps up before yielding. A stop() that lands
+        // mid-wait is honored on the way out.
+        await beforeUnit?.();
+        if (cancelled || mySession !== session) break;
+
         const unit = queue.shift();
         queued.delete(unit.key);
-        if (isStudied(unit.key) && !unit.force) continue;
+        if (studyTarget.isStudied(unit.key) && !unit.force) continue;
 
         current = unit;
         const token = (attempts.get(unit.key) ?? 0) + 1;
@@ -322,8 +367,8 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
             // A page a newer attempt has already studied keeps its result;
             // recording the stale verdict is what left "auto-study failed"
             // sitting on top of a page that plainly had its notes.
-            if (!isStudied(unit.key)) {
-              markFailed(unit.key, { error: err.message, label: unit.label });
+            if (!studyTarget.isStudied(unit.key)) {
+              studyTarget.markFailed(unit.key, { error: err.message, label: unit.label });
               failed += 1; // only what is actually recorded, so the toast and the ledger agree
             }
           }
@@ -368,8 +413,8 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
      *   (the page in view); force re-studies even if already recorded
      */
     enqueue(unit, { front = false, force = false } = {}) {
-      if (!state.doc || !state.settings?.autoStudy || !state.settings?.hasApiKey) return;
-      if (!force && isStudied(unit.key)) return;
+      if (!studyTarget.enabled()) return;
+      if (!force && studyTarget.isStudied(unit.key)) return;
 
       if (queued.has(unit.key)) {
         if (!front) return;

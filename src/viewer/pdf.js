@@ -4,6 +4,13 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { buildIndex } from '../anchor/text.js';
 import { el } from '../util.js';
+import {
+  isScannedPage,
+  ocrLayerText,
+  ocrRasterSize,
+  recognizePage,
+  textContentToString,
+} from '../pdfocr.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.mjs', document.baseURI).href;
 
@@ -153,7 +160,7 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
     const textContent = await page.getTextContent();
     if (stale()) return;
 
-    if (isScanned(textContent)) {
+    if (isScannedPage(textContent)) {
       // No text in the file: recognize it from the pixels and lay it over the image.
       entry.wrap.classList.add('is-ocr');
       entry.badge.textContent = 'recognizing text…';
@@ -202,37 +209,6 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
 
   /* ---------- OCR for scanned pages ---------- */
 
-  const OCR_TARGET_WIDTH = 1700;
-
-  /** A page counts as scanned when its PDF text layer is empty or nearly so. */
-  function isScanned(textContent) {
-    return textContentToString(textContent).replace(/\s+/g, '').length < 20;
-  }
-
-  /** The size a page is rasterised at for OCR, without rasterising it. */
-  function ocrCanvasSize(pageNumber) {
-    const base = baseSizes[pageNumber - 1];
-    const ocrScale = Math.min(3, Math.max(1.5, OCR_TARGET_WIDTH / base.width));
-    return {
-      scale: ocrScale,
-      width: Math.floor(base.width * ocrScale),
-      height: Math.floor(base.height * ocrScale),
-    };
-  }
-
-  /** PNG bytes, encoded off the main thread. `toDataURL` blocks it for ~100ms. */
-  function encodePng(canvas) {
-    return new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          reject(new Error('Could not encode the page image for recognition.'));
-          return;
-        }
-        blob.arrayBuffer().then((buffer) => resolve(new Uint8Array(buffer)), reject);
-      }, 'image/png');
-    });
-  }
-
   /**
    * Recognize a page once, and memoize it so that zooming, summaries and the
    * text layer all share one recognition pass.
@@ -249,45 +225,23 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
       ocrResults.set(
         pageNumber,
         (async () => {
-          const { scale, width, height } = ocrCanvasSize(pageNumber);
-
-          const cached = await window.api.ocrCached?.({
+          const raster = ocrRasterSize(baseSizes[pageNumber - 1]);
+          const page = await pdf.getPage(pageNumber);
+          return recognizePage({
             libraryId: doc.libraryId,
             contentHash: doc.contentHash,
-            page: pageNumber,
-            width,
-            height,
+            pageNumber,
+            pdfPage: page,
+            raster,
+            onStart: () => {
+              ocrInFlight += 1;
+              onStatus?.({ kind: 'ocr', page: pageNumber, total: pdf.numPages, pending: pendingOcr() });
+            },
+            onDone: () => {
+              ocrInFlight -= 1;
+              onStatus?.({ kind: 'ocr-done', page: pageNumber, pending: pendingOcr() });
+            },
           });
-          if (cached) return cached;
-
-          const page = await pdf.getPage(pageNumber);
-          const viewport = page.getViewport({ scale });
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.floor(viewport.width);
-          canvas.height = Math.floor(viewport.height);
-          await page.render({ canvasContext: canvas.getContext('2d', { alpha: false }), viewport })
-            .promise;
-          const bytes = await encodePng(canvas);
-
-          ocrInFlight += 1;
-          onStatus?.({ kind: 'ocr', page: pageNumber, total: pdf.numPages, pending: pendingOcr() });
-          try {
-            return await window.api.ocrPage({
-              libraryId: doc.libraryId,
-              contentHash: doc.contentHash,
-              page: pageNumber,
-              bytes,
-              width: canvas.width,
-              height: canvas.height,
-            });
-          } finally {
-            // Free the pixels now rather than at the next collection: a run
-            // over a long document would otherwise hold dozens of them.
-            canvas.width = 0;
-            canvas.height = 0;
-            ocrInFlight -= 1;
-            onStatus?.({ kind: 'ocr-done', page: pageNumber, pending: pendingOcr() });
-          }
         })()
       );
     }
@@ -297,11 +251,6 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
   let ocrInFlight = 0;
   function pendingOcr() {
     return ocrInFlight;
-  }
-
-  /** The OCR layer's DOM text, so anchors made from page text resolve exactly. */
-  function ocrLayerText(ocr) {
-    return ocr.lines.map((line) => `${line.text} `).join('');
   }
 
   /**
@@ -364,21 +313,11 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
 
   /* ---------- text ---------- */
 
-  function textContentToString(textContent) {
-    let out = '';
-    for (const item of textContent.items) {
-      if (typeof item.str !== 'string') continue;
-      out += item.str;
-      if (item.hasEOL) out += '\n';
-    }
-    return out;
-  }
-
   async function pageText(pageNumber) {
     if (textCache.has(pageNumber)) return textCache.get(pageNumber);
     const page = await pdf.getPage(pageNumber);
     const content = await page.getTextContent();
-    const text = isScanned(content)
+    const text = isScannedPage(content)
       ? ocrLayerText(await ocrForPage(pageNumber))
       : textContentToString(content);
     textCache.set(pageNumber, text);
