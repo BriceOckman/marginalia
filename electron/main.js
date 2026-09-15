@@ -49,6 +49,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILD_DIR = path.join(__dirname, '..', 'build');
 
 /**
+ * Test hook: `electron . --smoke-user-data=/tmp/xyz` isolates the profile
+ * (settings, background jobs) and, when running from source, the library, so
+ * the headless smoke test never touches real user data. Only active when the
+ * flag is passed explicitly.
+ */
+const smokeArg = process.argv.find((a) => a.startsWith('--smoke-user-data='));
+const SMOKE_DATA = smokeArg ? smokeArg.slice('--smoke-user-data='.length) : null;
+if (SMOKE_DATA) app.setPath('userData', SMOKE_DATA);
+
+/**
  * Where the library lives. Running from source, it's `library/` in the project
  * folder so it's easy to browse and back up. A packaged app can't write into
  * its own bundle, so it falls back to the user-data directory.
@@ -56,7 +66,9 @@ const BUILD_DIR = path.join(__dirname, '..', 'build');
 function libraryRoot() {
   const root = app.isPackaged
     ? path.join(app.getPath('userData'), 'library')
-    : path.join(__dirname, '..', 'library');
+    : SMOKE_DATA
+      ? path.join(SMOKE_DATA, 'library')
+      : path.join(__dirname, '..', 'library');
   fs.mkdirSync(root, { recursive: true });
   return root;
 }

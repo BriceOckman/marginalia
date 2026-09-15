@@ -567,6 +567,12 @@ npm test          # 171 unit tests: OpenRouter transport (timeouts, retries, rea
                   # anchoring, phrase location, chunk planning, study JSON, Anki export, library,
                   # sidecar, conversion
 npm run test:browser   # drives the real viewer in headless Chromium
+npm run test:electron   # boots the real Electron app headlessly (xvfb on Linux) via
+                        # Playwright's Electron support: asserts the renderer starts
+                        # error-free, then walks the Background study… context-menu flow
+                        # on a fixture PDF — range dialog defaults, Cancel queues
+                        # nothing, Start queues the job, and a rejected API key
+                        # surfaces the breaker failure on the library row
 ```
 
 The browser harness renders an actual PDF (and a rasterized, text-free copy of it, to exercise OCR), checks the pdf.js text layer is scaled correctly,

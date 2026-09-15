@@ -11,7 +11,8 @@
     "dev": "node scripts/build.mjs --watch",
     "test": "node --test \"test/*.test.mjs\"",
     "dist": "npm run build && electron-builder",
-    "test:browser": "node test/harness/run.mjs"
+    "test:browser": "node test/harness/run.mjs",
+    "test:electron": "node test/electron/smoke.mjs"
   },
   "author": "",
   "license": "MIT",
