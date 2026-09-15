@@ -35,6 +35,10 @@ import {
   hideTermTip,
 } from './ui/hlmenu.js';
 import { createAutoStudy } from './autostudy.js';
+import { createBackgroundStudy } from './bgstudy.js';
+import { openHeadlessPdf } from './bgtext.js';
+import { clampPageRange, firstUnstudiedPage, lastUnstudiedPage } from './bgsched.js';
+import { showContextMenu } from './ui/contextmenu.js';
 import {
   planPageChunks,
   planSectionChunks,
@@ -121,6 +125,7 @@ const app = {
   resumeStudy,
   retryPageStudy,
   autoStudy: null,
+  bgStudy: null,
   quizView: { mode: 'setup', requested: null, answers: {} },
   folderView: { id: null, tab: 'readings', aggregate: null },
   openFolder,
@@ -160,8 +165,14 @@ async function boot() {
       render();
     },
   });
+  app.bgStudy = createBackgroundStudy({
+    autoStudy: app.autoStudy,
+    settings: () => app.settings,
+    onEvent: onBackgroundEvent,
+  });
   renderSwatches();
   await renderLibrary();
+  await app.bgStudy.restore();
   await renderFolders();
   wireChrome();
   wireSelection();
@@ -190,43 +201,259 @@ async function renderLibrary() {
   dom.recents.hidden = entries.length === 0;
   dom.recentsList.replaceChildren();
   for (const entry of entries) {
-    const bits = [];
-    if (entry.annotations) bits.push(`${entry.annotations} highlight${entry.annotations === 1 ? '' : 's'}`);
-    if (entry.flashcards) bits.push(`${entry.flashcards} card${entry.flashcards === 1 ? '' : 's'}`);
-    if (entry.hasSummary) bits.push('summarized');
-    bits.push(`opened ${relativeTime(entry.lastOpenedAt)}`);
+    dom.recentsList.append(buildLibraryRow(entry));
+  }
+}
 
-    dom.recentsList.append(
+/** One row of the library list. Factored out so background-study can refresh a single row in place. */
+function buildLibraryRow(entry) {
+  const bits = [];
+  if (entry.annotations) bits.push(`${entry.annotations} highlight${entry.annotations === 1 ? '' : 's'}`);
+  if (entry.flashcards) bits.push(`${entry.flashcards} card${entry.flashcards === 1 ? '' : 's'}`);
+  if (entry.hasSummary) bits.push('summarized');
+  bits.push(`opened ${relativeTime(entry.lastOpenedAt)}`);
+
+  const job = app.bgStudy?.liveJobFor(entry.id);
+  const failure = !job ? bgFailures.get(entry.id) : null;
+  const shortFailure =
+    failure && failure.length > 90 ? `${failure.slice(0, 87)}…` : failure;
+  const statusNode = job
+    ? el('div', { class: 'bg-status', text: describeBackgroundJob(job) })
+    : failure
+      ? el('div', { class: 'bg-status failed', text: `Background study failed · ${shortFailure}`, title: failure })
+      : null;
+  return el(
+    'li',
+    {
+      'data-entry-id': entry.id,
+      onclick: () => openEntry(entry.id),
+      oncontextmenu: (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openLibraryContextMenu(event.clientX, event.clientY, entry);
+      },
+    },
+    el('span', { class: 'doc-badge', text: entry.docType }),
+    el(
+      'div',
+      { class: 'recent-main' },
+      el('div', { class: 'recent-name', text: entry.name }),
+      el('div', { class: 'recent-meta', text: bits.join(' · ') }),
+      statusNode
+    ),
+    el('button', {
+      class: 'link-btn',
+      text: 'Show files',
+      title: entry.dir,
+      onclick: (event) => {
+        event.stopPropagation();
+        window.api.revealInLibrary(entry.id);
+      },
+    }),
+    el('button', {
+      class: 'link-btn danger',
+      text: 'Remove',
+      onclick: (event) => {
+        event.stopPropagation();
+        confirmRemove(entry);
+      },
+    })
+  );
+}
+
+/** One-line status for a live background-study job on a library row. */
+function describeBackgroundJob(job) {
+  const range = job.from === job.to ? `p. ${job.from}` : `pp. ${job.from}–${job.to}`;
+  const total = job.to - job.from + 1;
+  if (job.status === 'queued') return `Queued for background study · ${range}`;
+  if (job.status === 'paused') return 'Background study paused · auto-study is working';
+  const at = job.ocrPage ? `recognizing text on p. ${job.ocrPage}` : `p. ${job.currentPage ?? job.from}`;
+  return `Background study · ${at} (${job.done.length}/${total} done)`;
+}
+
+/** Refresh one library row in place when a background job changes state. */
+function refreshBackgroundRow(libraryId) {
+  const row = dom.recentsList?.querySelector(`li[data-entry-id="${CSS.escape(libraryId)}"]`);
+  if (!row) return;
+  window.api
+    .listLibrary()
+    .then((entries) => {
+      const entry = entries.find((item) => item.id === libraryId);
+      if (!entry) {
+        row.remove();
+        return;
+      }
+      row.replaceWith(buildLibraryRow(entry));
+    })
+    .catch((err) => console.error('[bgstudy] row refresh failed', err));
+}
+
+/** Background-study events: keep the library row honest and narrate the big moments. */
+const bgFailures = new Map(); // libraryId -> short error text from the last failed job
+function onBackgroundEvent(event) {
+  const { kind, job } = event;
+  if (kind === 'job-queued' && job) bgFailures.delete(job.libraryId);
+  if (kind === 'job-failed' && job) bgFailures.set(job.libraryId, job.error || 'unknown error');
+  if (job) refreshBackgroundRow(job.libraryId);
+  switch (kind) {
+    case 'job-queued':
+      toast(`Background study queued for “${job.name}” (pp. ${job.from}–${job.to}).`);
+      break;
+    case 'job-done': {
+      const { totals = {}, failed = 0 } = event;
+      const bits = [];
+      if (totals.vocab) bits.push(`${totals.vocab} vocab`);
+      if (totals.facts) bits.push(`${totals.facts} facts`);
+      if (totals.cards) bits.push(`${totals.cards} cards`);
+      const what = bits.length ? bits.join(', ') : 'nothing new to study';
+      toast(`Background study finished “${job.name}”: ${what}.${failed ? ` ${failed} page(s) failed.` : ''}`);
+      break;
+    }
+    case 'job-failed':
+      toast(`Background study stopped for “${job.name}”: ${job.error ?? 'unknown error'}`, 'error', 7000);
+      break;
+    case 'job-cancelled':
+      toast(`Background study cancelled for “${job.name}”.`);
+      break;
+    default:
+      break; // progress/paused/resumed/takeover only move the row status
+  }
+}
+
+/** Right-click menu on a library row. */
+function openLibraryContextMenu(x, y, entry) {
+  const live = app.bgStudy?.liveJobFor(entry.id);
+  const noKey = !app.settings.hasApiKey;
+  const items = [];
+  if (entry.docType === 'pdf') {
+    items.push({
+      label: live
+        ? 'Background study… (already queued)'
+        : noKey
+          ? 'Background study… (needs API key)'
+          : 'Background study…',
+      title: noKey ? 'Add an OpenRouter API key in Settings to study in the background.' : undefined,
+      disabled: noKey || Boolean(live),
+      onClick: () => openBackgroundStudyDialog(entry),
+    });
+  }
+  if (live) {
+    items.push({
+      label: 'Cancel background study',
+      danger: true,
+      onClick: () => app.bgStudy.cancelForLibrary(entry.id),
+    });
+  }
+  showContextMenu(x, y, items);
+}
+
+/**
+ * The page-range popup: pick From/To, defaulting to the pages not yet
+ * studied. The page count comes from a headless pdf.js open — nothing is
+ * rendered and the reader never opens.
+ */
+function openBackgroundStudyDialog(entry) {
+  if (!requireKey()) return;
+  if (app.bgStudy.liveJobFor(entry.id)) {
+    toast('This document already has a background study queued.');
+    return;
+  }
+
+  let pageCount = null;
+  let fromInput;
+  let toInput;
+  let hint;
+  let startButton;
+
+  const close = openModal((done) => {
+    fromInput = el('input', { type: 'number', min: '1', value: '', disabled: true });
+    toInput = el('input', { type: 'number', min: '1', value: '', disabled: true });
+    hint = el('p', { class: 'hint', text: 'Loading page count…' });
+    startButton = el('button', {
+      class: 'btn btn-primary',
+      text: 'Start background study',
+      disabled: true,
+      onclick: start,
+    });
+    return el(
+      'div',
+      {},
+      el('h2', { text: 'Background study' }),
+      el('p', {
+        class: 'sub',
+        text: `“${entry.name}” will be studied page by page without opening it. ` +
+          'It runs after auto-study, one page at a time, and resumes on its own if interrupted.',
+      }),
+      el('div', { class: 'field' }, el('label', { text: 'From page' }), fromInput),
+      el('div', { class: 'field' }, el('label', { text: 'To page' }), toInput),
+      el('div', { class: 'field' }, hint),
       el(
-        'li',
-        { onclick: () => openEntry(entry.id) },
-        el('span', { class: 'doc-badge', text: entry.docType }),
-        el(
-          'div',
-          { class: 'recent-main' },
-          el('div', { class: 'recent-name', text: entry.name }),
-          el('div', { class: 'recent-meta', text: bits.join(' · ') })
-        ),
-        el('button', {
-          class: 'link-btn',
-          text: 'Show files',
-          title: entry.dir,
-          onclick: (event) => {
-            event.stopPropagation();
-            window.api.revealInLibrary(entry.id);
-          },
-        }),
-        el('button', {
-          class: 'link-btn danger',
-          text: 'Remove',
-          onclick: (event) => {
-            event.stopPropagation();
-            confirmRemove(entry);
-          },
-        })
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: () => done() }),
+        startButton
       )
     );
+  });
+
+  async function start() {
+    let from;
+    let to;
+    try {
+      ({ from, to } = clampPageRange(fromInput.value, toInput.value, pageCount));
+    } catch (err) {
+      toast(err.message, 'error', 5000);
+      return;
+    }
+    // The document is already open: background-studying it is just auto-study.
+    if (state.doc?.libraryId === entry.id) {
+      const units = [];
+      for (let page = from; page <= to; page += 1) units.push(pdfUnit(`page:${page}`));
+      app.autoStudy.enqueueAll(units);
+      toast(`Studying pp. ${from}–${to} of the open document.`);
+    } else {
+      try {
+        await app.bgStudy.addJob({ libraryId: entry.id, name: entry.name, from, to });
+      } catch (err) {
+        toast(err.message, 'error', 6000);
+        return;
+      }
+    }
+    close();
   }
+
+  (async () => {
+    try {
+      const doc = await window.api.loadDocument(entry.id);
+      if (doc.docType !== 'pdf') throw new Error('Background study only supports PDFs.');
+      const text = await openHeadlessPdf(doc);
+      pageCount = text.pageCount;
+      text.destroy();
+
+      const sidecar = await window.api.readSidecar(entry.id);
+      const studied = (key) => {
+        const record = sidecar.autoStudy?.[key];
+        return Boolean(record) && !record.error;
+      };
+      const studiedCount = Object.keys(sidecar.autoStudy ?? {}).filter(studied).length;
+      const first = firstUnstudiedPage(1, pageCount, studied) ?? 1;
+      const last = lastUnstudiedPage(1, pageCount, studied) ?? pageCount;
+      fromInput.value = String(first);
+      toInput.value = String(last);
+      fromInput.max = String(pageCount);
+      toInput.max = String(pageCount);
+      fromInput.disabled = false;
+      toInput.disabled = false;
+      startButton.disabled = false;
+      hint.textContent =
+        studiedCount === 0
+          ? `${pageCount} pages, none studied yet.`
+          : `${pageCount} pages · ${studiedCount} already studied (skipped by default).`;
+      if (first > last) hint.textContent = `All ${pageCount} pages are already studied.`;
+    } catch (err) {
+      hint.textContent = `Couldn't load this document: ${err.message}`;
+    }
+  })();
 }
 
 /** The folders strip on the library screen. */
@@ -592,6 +819,7 @@ function confirmRemove(entry) {
           text: 'Remove',
           onclick: async () => {
             try {
+              app.bgStudy?.cancelForLibrary(entry.id);
               await window.api.removeFromLibrary(entry.id);
               close();
               renderLibrary();
@@ -737,6 +965,14 @@ function wireShortcuts() {
 /* ------------------------------------------------------------------ */
 
 async function openEntry(libraryId) {
+  // A background job for this document hands its remaining pages to the
+  // reader: the page in flight wraps up, the job retires, and auto-study
+  // takes over from here.
+  const handoffPages = await app.bgStudy?.takeoverFor(libraryId).catch((err) => {
+    console.error('[bgstudy] takeover failed', err);
+    return null;
+  });
+
   dom.library.hidden = true;
   dom.reader.hidden = false;
   dom.loading.hidden = false;
@@ -831,6 +1067,13 @@ async function openEntry(libraryId) {
     // no page is left unstudied just because it went by quickly.
     if (doc.docType === 'pdf' && app.settings.autoStudy && app.settings.hasApiKey) {
       app.autoStudy?.enqueueAll(sweepUnits());
+    }
+
+    // Pages a retired background job hadn't reached yet go straight to
+    // auto-study — the user asked for them, so they skip the sweep cap.
+    if (handoffPages?.length) {
+      app.autoStudy?.enqueueAll(handoffPages.map((page) => pdfUnit(`page:${page}`)));
+      toast(`Picked up ${handoffPages.length} page${handoffPages.length === 1 ? '' : 's'} from background study.`);
     }
   } catch (err) {
     dom.loading.hidden = true;

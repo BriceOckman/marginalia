@@ -42,6 +42,7 @@ import {
   readFolderQuizzes,
   writeFolderQuizzes,
 } from './lib/folders.js';
+import { readJobs, writeJobs } from './lib/bgjobs.js';
 import fs from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -262,3 +263,8 @@ handle('shell:showItem', (filePath) => {
   shell.showItemInFolder(filePath);
   return true;
 });
+
+/* ---- background-study job queue (persisted between launches) ---- */
+
+handle('bgjobs:read', () => readJobs());
+handle('bgjobs:write', (jobs) => writeJobs(jobs));

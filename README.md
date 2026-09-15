@@ -133,6 +133,19 @@ the app anchors them with the same engine used for manual highlights:
   other claims as highlights only. The vocabulary carries the bulk of a page. **You choose the
   number** — see *Choosing how many question cards* below. See also *The question cards*.
 
+#### Background study
+
+Right-click any PDF in the library and choose **Background study…** to study it without opening
+it. A popup asks for the page range — defaulting to the pages not yet studied — and the job runs
+in the background, one page at a time, using the same pipeline as auto-study (including OCR for
+scanned pages). Jobs queue in the order you start them and are listed on their library row, where
+you can also cancel them.
+
+Auto-study always wins: if you open a document and auto-study starts working, a background job
+finishes its current page and then pauses, resuming on its own once auto-study goes idle. Opening
+a document that has a background job hands its remaining pages straight to auto-study. Queued jobs
+survive quitting the app and resume on the next launch.
+
 #### Never twice for the same thing
 
 Auto-study runs page by page, and each page is studied with no memory of the last, so the same
