@@ -1,0 +1,74 @@
+# CI: unit tests, the Playwright viewer harness, and a headless Electron smoke
+# test that boots the real app under xvfb and drives the background-study UI.
+#
+# The Electron job is the no-manual-intervention answer to "does the app still
+# work": it launches the packaged-from-source app, asserts the renderer boots
+# without errors, imports a fixture PDF, walks the Background study…
+# context-menu flow, and checks the breaker failure surfaces on the row.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: unit tests + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  browser:
+    name: playwright viewer harness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:browser
+      - name: upload harness screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-harness
+          path: build/harness-*.png
+
+  electron:
+    name: electron smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Only the OS dependencies are needed; the app brings its own Electron.
+      - run: npx playwright install-deps chromium
+      - run: npm run build
+      - run: xvfb-run -a npm run test:electron
+      - name: upload smoke screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: electron-smoke
+          path: test-results/electron-smoke/
