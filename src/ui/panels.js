@@ -71,8 +71,20 @@ function studyHeader(app) {
   const controls = el(
     'div',
     { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;' },
-    el('span', { class: 'tag vocab', text: 'vocab' }),
-    el('span', { class: 'tag fact', text: 'fact' }),
+    el('button', {
+      class: `tag vocab${state.hlLayers.vocab ? '' : ' is-off'}`,
+      text: 'vocab',
+      title: state.hlLayers.vocab ? 'Hide vocabulary highlights on the page' : 'Show vocabulary highlights on the page',
+      'aria-pressed': String(state.hlLayers.vocab),
+      onclick: () => app.toggleHighlightLayer('vocab'),
+    }),
+    el('button', {
+      class: `tag fact${state.hlLayers.fact ? '' : ' is-off'}`,
+      text: 'fact',
+      title: state.hlLayers.fact ? 'Hide fact highlights on the page' : 'Show fact highlights on the page',
+      'aria-pressed': String(state.hlLayers.fact),
+      onclick: () => app.toggleHighlightLayer('fact'),
+    }),
     el('span', { style: 'font-size:11px;color:var(--text-faint);', text: coverage }),
     el('div', { style: 'flex:1' }),
     app.autoStudy?.isRunning()
@@ -85,7 +97,7 @@ function studyHeader(app) {
       : el('button', {
           class: 'btn',
           text: done ? 'Study the rest' : 'Study document',
-          title: 'Highlight vocabulary (blue, with cards) and key facts (yellow) on every unstudied page',
+          title: 'Highlight vocabulary (green, with cards) and key facts (yellow) on every unstudied page',
           onclick: () => app.studyDocument(),
         }),
     deferred > 0 && !app.autoStudy?.isRunning()

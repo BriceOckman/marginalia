@@ -106,6 +106,7 @@ const app = {
   render,
   focusAnnotation,
   focusCard,
+  toggleHighlightLayer,
   createCardFromAnnotation,
   newCard,
   cardSearch: '',
@@ -1429,6 +1430,16 @@ async function focusAnnotation(id) {
   render();
   await app.highlighter?.scrollToAnnotation(id);
   app.highlighter?.repaint();
+}
+
+/**
+ * Notes-tab toggle for the vocab / fact highlight fills on the document.
+ * The known-term underlines always paint, whatever the toggles say.
+ */
+function toggleHighlightLayer(layer) {
+  state.hlLayers = { ...state.hlLayers, [layer]: !state.hlLayers[layer] };
+  app.highlighter?.repaint();
+  render();
 }
 
 /** Switch to the Flashcards tab and bring one card into view. */
