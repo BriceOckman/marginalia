@@ -10,7 +10,7 @@
  *   document  — a named text: a treaty, act, charter, paper, letter, speech
  *   term      — a technical term, named concept, doctrine, or piece of jargon
  *
- * Every item becomes a blue highlight at its first mention and one flashcard:
+ * Every item becomes a green highlight at its first mention and one flashcard:
  * the name on the front, and on the back an identifying line first (a date
  * for an event, a role and era for a person, an author and year for a
  * document, a definition for a term), then one line on why it matters in

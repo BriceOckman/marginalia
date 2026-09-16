@@ -170,3 +170,24 @@ test('a reading with nothing from the old behaviour is untouched by the sweep', 
   const read = readSidecar(doc);
   assert.deepEqual(read.annotations.map((item) => item.id), ['v1']);
 });
+
+test('vocabulary highlights from the blue era come forward green', async () => {
+  const doc = path.join(tmp, 'blue-era.pdf');
+  fs.writeFileSync(doc, 'pretend pdf');
+  await writeSidecar(doc, {
+    ...emptySidecar(doc),
+    annotations: [
+      { id: 'v1', tags: ['vocab', 'term', 'auto'], color: 'blue', selector: { exact: 'Leviathan' } },
+      { id: 'v2', tags: ['vocab', 'person', 'auto'], color: 'green', selector: { exact: 'King John' } },
+      { id: 'm1', tags: [], color: 'blue', selector: { exact: 'a passage I marked blue myself' } },
+      { id: 'm2', tags: ['vocab'], color: 'pink', selector: { exact: 'my own colour on a term' } },
+    ],
+  });
+
+  const read = readSidecar(doc);
+  const byId = Object.fromEntries(read.annotations.map((item) => [item.id, item]));
+  assert.equal(byId.v1.color, 'green', 'an auto vocabulary highlight is green however old it is');
+  assert.equal(byId.v2.color, 'green');
+  assert.equal(byId.m1.color, 'blue', "the reader's own blue highlight is left alone");
+  assert.equal(byId.m2.color, 'pink', 'a colour the reader chose on a term is theirs');
+});

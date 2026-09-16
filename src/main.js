@@ -1582,10 +1582,10 @@ function onTermHover(occurrence, node) {
 }
 
 /**
- * Several highlights can cover one word — a vocab highlight, the reader's
- * own mark, a study highlight. The vocab definition takes prominence:
- * green markers first, then blue newly-defined words, then the reader's
- * highlights, then auto/background-study marks last.
+ * Several highlights can cover one word — a vocabulary highlight, the
+ * reader's own mark, a study highlight. The vocabulary definition takes
+ * prominence: term markers first, then a newly defined word, then the
+ * reader's own highlights, then auto/background-study marks last.
  */
 function onHighlightHover(highlights, node) {
   if (!highlights?.length) {

@@ -65,6 +65,24 @@ function dropFacts(sidecar) {
   return sidecar;
 }
 
+/**
+ * Auto-study's vocabulary is green, and was blue for a while before that. A
+ * reading studied in between carries blue highlights that no new run would
+ * make, so the colour is brought forward with the reading: every highlight
+ * auto-study made for a vocabulary term is green, whenever it was made.
+ *
+ * Only auto-study's own marks are touched. A colour the reader chose is
+ * theirs, including on a word that happens to be vocabulary.
+ */
+function greenVocabulary(sidecar) {
+  for (const annotation of sidecar.annotations) {
+    const tags = annotation?.tags;
+    if (!Array.isArray(tags) || !tags.includes('vocab') || !tags.includes('auto')) continue;
+    if (annotation.color !== 'green') annotation.color = 'green';
+  }
+  return sidecar;
+}
+
 /** Bring older sidecars forward and guarantee every collection exists. */
 function migrate(data, filePath) {
   const base = emptySidecar(filePath);
@@ -93,6 +111,7 @@ function migrate(data, filePath) {
   if (merged.noteSheet !== null && typeof merged.noteSheet !== 'object') merged.noteSheet = null;
 
   dropFacts(merged);
+  greenVocabulary(merged);
 
   return merged;
 }
