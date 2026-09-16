@@ -97,17 +97,32 @@ function serve(dir) {
   });
 }
 
-// The container ships a Chromium build that may not match this Playwright
-// version's expected revision, so point at it explicitly when present.
+// Prefer an explicitly provisioned Chromium (e.g. a container image that
+// ships one under /opt/pw-browsers), then Playwright's own browser cache,
+// then Playwright's registry lookup (executablePath: undefined). Every root
+// is probed defensively: a missing directory is skipped, not fatal.
 function findChromium() {
-  const candidates = [
-    '/opt/pw-browsers/chromium/chrome-linux/chrome',
-    ...fs
-      .readdirSync('/opt/pw-browsers', { withFileTypes: true })
+  const roots = [
+    '/opt/pw-browsers',
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(os.homedir(), '.cache', 'ms-playwright'),
+  ].filter(Boolean);
+  for (const rootDir of roots) {
+    let entries;
+    try {
+      entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    } catch {
+      continue; // not provisioned here — try the next root
+    }
+    const hit = entries
       .filter((entry) => entry.isDirectory() && entry.name.startsWith('chromium-'))
-      .map((entry) => `/opt/pw-browsers/${entry.name}/chrome-linux/chrome`),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? undefined;
+      .map((entry) => path.join(rootDir, entry.name, 'chrome-linux', 'chrome'))
+      .find((candidate) => fs.existsSync(candidate));
+    if (hit) return hit;
+    const flat = path.join(rootDir, 'chromium', 'chrome-linux', 'chrome');
+    if (fs.existsSync(flat)) return flat;
+  }
+  return undefined;
 }
 
 const browser = await chromium.launch({ executablePath: findChromium() });
