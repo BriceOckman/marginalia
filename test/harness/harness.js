@@ -465,70 +465,86 @@ async function runPaintScheduling(viewer) {
  * only the genuinely new item should survive.
  */
 /**
- * The Notes tab: one sheet per reading, filed into page-labeled sections.
- * The toolbar renders, the page in view is badged, editors survive
- * re-renders while editing, and typing autosaves into the sidecar.
+ * The notes sheet: one continuous document per reading, with the page a
+ * paragraph was written under printed in its margin. The toolbar renders, the
+ * gutter labels the run it opens, typing autosaves into the sidecar, and a
+ * re-render mid-sentence leaves the caret alone.
  */
 async function runNoteSheet(viewer) {
   const { renderNoteSheet } = await import('../../src/ui/sheet.js');
   const store = await import('../../src/store.js');
 
   state.doc = { name: 'sample.pdf', libraryId: 'harness' };
-  state.tab = 'notes';
+  state.notesOpen = true;
   state.sidecar = {
     annotations: [],
     flashcards: [],
     conversations: [],
     summary: { overview: null, sections: [] },
     autoStudy: {},
+    // Stored in the older page-sectioned shape: it must migrate on open.
     noteSheet: {
       updatedAt: null,
       sections: [
         { id: 'ns1', page: 1, pageLabel: 'p. 1', html: '<p>First <b>page</b> notes.</p>', quotes: [], updatedAt: null },
-        { id: 'ns2', page: 2, pageLabel: 'p. 2', html: '', quotes: [], updatedAt: null },
+        { id: 'ns2', page: 2, pageLabel: 'p. 2', html: '<p>Second page notes.</p>', quotes: [], updatedAt: null },
       ],
     },
   };
 
-  // Deterministic "page in view" regardless of harness scroll position.
-  const app = { viewer: { ...viewer, currentPage: () => 2 }, render: () => {} };
+  // Deterministic "where am I reading" regardless of harness scroll position.
+  const app = {
+    viewer: { ...viewer, currentMark: () => ({ key: 'page:2', label: 'p. 2' }) },
+    render: () => {},
+    toggleNotes: () => {},
+  };
   const host = document.createElement('div');
   document.body.append(host);
 
   renderNoteSheet(host, app);
 
   const tools = host.querySelectorAll('.sheet-tool');
-  check('the Notes tab renders a formatting toolbar', tools.length === 9, { tools: tools.length });
+  check('the notes pane renders a formatting toolbar', tools.length === 10, { tools: tools.length });
 
-  check('page sections render with their labels', host.querySelectorAll('.sheet-section').length === 2);
-  check(
-    'section labels name their pages',
-    host.querySelector('.sheet-section[data-page="1"] .sheet-page-label')?.textContent === 'p. 1'
-  );
+  const editor = host.querySelector('.sheet-doc[contenteditable="true"]');
+  check('the sheet is one continuous editor', Boolean(editor) && host.querySelectorAll('.sheet-doc').length === 1);
+  check('the pane says where writing lands', host.querySelector('.sheet-where')?.textContent.includes('p. 2') ?? false, {
+    where: host.querySelector('.sheet-where')?.textContent,
+  });
 
-  const current = host.querySelector('.sheet-section.is-current');
-  check('the page in view is badged current', current?.dataset.page === '2' && !current.querySelector('.sheet-current-badge').hidden);
+  // Migration: both pages survived, each labelling its own run in the margin.
+  const gutters = [...editor.querySelectorAll('[data-gutter]')].map((node) => node.dataset.gutter);
+  check('the older page sections migrate into margin labels', gutters.join(',') === 'p. 1,p. 2', { gutters });
+  check('the text of both pages survives', editor.textContent.includes('First') && editor.textContent.includes('Second'));
 
-  const editors = host.querySelectorAll('.sheet-editor[contenteditable="true"]');
-  check('every section is editable', editors.length === 2);
+  // A new paragraph is attributed to the page in view, and only the first
+  // block of a run carries the label.
+  const fresh = document.createElement('p');
+  fresh.textContent = 'A third thought, still on page two.';
+  editor.append(fresh);
+  const range = document.createRange();
+  range.selectNodeContents(fresh);
+  range.collapse(true);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  editor.focus();
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
 
-  // Typing autosaves, and a re-render mid-edit must not swap the editor node.
-  const first = host.querySelector('.sheet-section[data-page="1"] .sheet-editor');
-  first.focus();
-  first.innerHTML = '<p>First <b>page</b> notes. More.</p>';
-  first.dispatchEvent(new Event('input', { bubbles: true }));
+  check('a new paragraph is filed under the page in view', fresh.dataset.mark === 'page:2', { mark: fresh.dataset.mark });
+  check('only the first block of a run is labelled', !fresh.hasAttribute('data-gutter'));
+
+  // A re-render mid-edit must not swap the editor node out.
   renderNoteSheet(host, app);
-  check(
-    're-render while editing keeps the same editor node',
-    host.querySelector('.sheet-section[data-page="1"] .sheet-editor') === first
-  );
+  check('re-render while editing keeps the same editor node', host.querySelector('.sheet-doc') === editor);
+
   await new Promise((resolve) => setTimeout(resolve, 900));
-  const saved = store.getNoteSection(1)?.html ?? '';
-  check('typing autosaves to the sidecar', saved.includes('More.'), { saved });
+  const saved = store.getNoteSheet()?.html ?? '';
+  check('typing autosaves to the sidecar', saved.includes('A third thought'), { saved: saved.slice(0, 120) });
 
   // Quote with no document selection explains itself instead of throwing.
   window.getSelection()?.removeAllRanges();
-  const quoteBtn = [...tools].find((button) => button.textContent === 'Quote');
+  const quoteBtn = [...tools].find((button) => button.dataset.cmd === 'quote');
   quoteBtn.click();
   check('Quote with no selection adds nothing', host.querySelectorAll('.note-quote').length === 0);
   check(
@@ -536,6 +552,7 @@ async function runNoteSheet(viewer) {
     document.getElementById('toasts')?.textContent.includes('Select a passage') ?? false
   );
 
+  state.notesOpen = false;
   host.remove();
 }
 

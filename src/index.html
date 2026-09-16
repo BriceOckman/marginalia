@@ -25,6 +25,9 @@
               <span class="zoom-level" id="zoom-level">100%</span>
               <button class="btn btn-icon" id="zoom-in" title="Zoom in">+</button>
             </div>
+            <button class="btn btn-toggle" id="btn-notes" title="Notes (⌘⇧N)" aria-pressed="false" hidden>
+              Notes
+            </button>
             <button class="btn" id="btn-export" hidden>Export cards</button>
             <button class="btn btn-icon" id="btn-settings" title="Settings">⚙</button>
           </div>
@@ -79,7 +82,6 @@
             <button class="tab" data-tab="highlights" role="tab">
               Highlights <span class="count" id="count-highlights">0</span>
             </button>
-            <button class="tab" data-tab="notes" role="tab">Notes</button>
             <button class="tab" data-tab="cards" role="tab">
               Cards <span class="count" id="count-cards">0</span>
             </button>
@@ -91,12 +93,14 @@
           <div class="tab-panels">
             <section class="panel is-active" data-panel="summary" id="panel-summary"></section>
             <section class="panel" data-panel="highlights" id="panel-highlights"></section>
-            <section class="panel" data-panel="notes" id="panel-notes"></section>
             <section class="panel" data-panel="cards" id="panel-cards"></section>
             <section class="panel" data-panel="quiz" id="panel-quiz"></section>
             <section class="panel" data-panel="ask" id="panel-ask"></section>
           </div>
         </aside>
+
+        <!-- The notes sheet: takes the right side over from the sidebar. -->
+        <aside class="notes-pane" id="notes-pane" hidden></aside>
       </main>
 
       <!-- Floating selection toolbar -->

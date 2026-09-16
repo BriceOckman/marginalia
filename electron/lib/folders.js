@@ -13,6 +13,7 @@ import { readSidecar } from './sidecar.js';
  *     _folders.json                 ← the index (underscore can't collide with
  *                                      a reading id, which is slug + hash)
  *     _folders/<folderId>/deck.json ← the consolidated flashcard deck
+ *     _folders/<folderId>/notes.json ← the folder's own notes sheet
  */
 
 export const INDEX_FILE = '_folders.json';
@@ -209,6 +210,45 @@ export function readFolderQuizzes(root, id) {
 export function writeFolderQuizzes(root, id, quizzes) {
   writeJsonAtomic(quizzesPath(root, id), { version: 1, quizzes });
   return quizzes;
+}
+
+/* ------------------------------------------------------------------ */
+/* The folder's own notes sheet                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A folder owns one notes sheet of its own, for the thinking that spans its
+ * readings rather than sitting inside any one of them. Same shape as a
+ * reading's sheet, minus the page marks — there is no document behind it.
+ */
+export function notesPath(root, id) {
+  return path.join(folderDir(root, id), 'notes.json');
+}
+
+export function readFolderNotes(root, id) {
+  try {
+    const data = JSON.parse(fs.readFileSync(notesPath(root, id), 'utf8'));
+    const sheet = data.sheet ?? data;
+    return {
+      html: typeof sheet.html === 'string' ? sheet.html : '',
+      quotes: Array.isArray(sheet.quotes) ? sheet.quotes : [],
+      marks: sheet.marks && typeof sheet.marks === 'object' && !Array.isArray(sheet.marks) ? sheet.marks : {},
+      updatedAt: typeof sheet.updatedAt === 'string' ? sheet.updatedAt : null,
+    };
+  } catch {
+    return { html: '', quotes: [], marks: {}, updatedAt: null };
+  }
+}
+
+export function writeFolderNotes(root, id, sheet) {
+  const clean = {
+    html: typeof sheet?.html === 'string' ? sheet.html : '',
+    quotes: Array.isArray(sheet?.quotes) ? sheet.quotes : [],
+    marks: sheet?.marks && typeof sheet.marks === 'object' && !Array.isArray(sheet.marks) ? sheet.marks : {},
+    updatedAt: new Date().toISOString(),
+  };
+  writeJsonAtomic(notesPath(root, id), { version: 1, sheet: clean });
+  return clean;
 }
 
 export function readDeck(root, id) {

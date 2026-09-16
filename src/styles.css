@@ -24,6 +24,7 @@
   --hl-purple-solid: #b284ff;
 
   --sidebar-width: 380px;
+  --notes-width: clamp(380px, 38vw, 560px);
   --radius: 10px;
   --shadow: 0 1px 2px rgba(31, 29, 26, 0.06), 0 8px 24px rgba(31, 29, 26, 0.08);
   --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
@@ -341,6 +342,11 @@ body.platform-darwin .titlebar-inner {
   display: grid;
   grid-template-columns: 1fr var(--sidebar-width);
   min-height: 0;
+}
+
+/* Notes open: the sheet replaces the sidebar and the document narrows. */
+.reader.notes-open {
+  grid-template-columns: 1fr var(--notes-width);
 }
 
 .viewer {
@@ -1195,120 +1201,224 @@ button.tag:hover {
   font-style: italic;
 }
 
+/* A header button that stays pressed while its pane is open. */
+.btn-toggle.is-on {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* ---------------- note sheets ---------------- */
 
-.sheet-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 5;
+/* The pane that takes the right side of the reader over from the sidebar. */
+.notes-pane {
+  border-left: 1px solid var(--border);
+  background: var(--surface-2);
   display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.sheet-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  flex: 0 0 auto;
+}
+
+.sheet-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.sheet-where,
+.sheet-count {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sheet-close {
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* Formatting bar: quiet until you reach for it. */
+.sheet-toolbar {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 8px 0;
-  margin-bottom: 4px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  gap: 2px;
+  padding: 0 10px 8px;
+  flex: 0 0 auto;
 }
 
 .sheet-tool {
   font: inherit;
   font-size: 12px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
+  line-height: 1;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-dim);
   cursor: pointer;
-  min-width: 30px;
+  transition: background 90ms ease, color 90ms ease;
 }
 
 .sheet-tool:hover {
-  background: var(--surface-hover, var(--surface));
-  border-color: var(--text-faint);
-}
-
-.sheet-hint {
-  font-size: 12px;
-  color: var(--text-faint);
-  margin: 0 0 12px;
-}
-
-.sheet-section {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  margin-bottom: 12px;
-  overflow: hidden;
-}
-
-.sheet-section.is-current {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.sheet-section-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
-}
-
-.sheet-page-label {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-dim);
-}
-
-.sheet-current-badge {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--hl-green);
   color: var(--text);
 }
 
-.sheet-editor {
-  min-height: 88px;
-  padding: 10px 12px;
-  font-size: 14px;
-  line-height: 1.6;
-  outline: none;
-  word-wrap: break-word;
+.sheet-tool.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
-.sheet-editor:focus {
+.sheet-tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 5px;
+  background: var(--border);
+}
+
+/* The sheet itself: a page, set in from the pane's edges. */
+.sheet-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 40px;
+}
+
+.sheet-doc {
+  min-height: 100%;
+  padding: 22px 22px 60px;
+  border: 1px solid var(--border);
+  border-top-left-radius: var(--radius);
+  border-top-right-radius: var(--radius);
+  border-bottom: none;
   background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  font-size: 14.5px;
+  line-height: 1.7;
+  outline: none;
+  overflow-wrap: break-word;
 }
 
-.sheet-editor.is-empty::before {
+/* Room in the left margin for the page a note was written under. */
+.sheet-doc.has-gutter {
+  padding-left: 76px;
+}
+
+.sheet-doc.is-empty::before {
   content: attr(data-placeholder);
   color: var(--text-faint);
-  font-style: italic;
+  pointer-events: none;
 }
 
-.sheet-editor h1 {
-  font-size: 20px;
-  margin: 0.4em 0 0.3em;
+.sheet-doc > * {
+  position: relative;
 }
 
-.sheet-editor h2 {
-  font-size: 16px;
-  margin: 0.4em 0 0.3em;
+/*
+ * The margin label, drawn from the block's own attribute: the first block of
+ * each run carries data-gutter, so nothing has to be measured and the label
+ * cannot drift away from the text it belongs to.
+ */
+.sheet-doc.has-gutter > [data-gutter]::before {
+  content: attr(data-gutter);
+  position: absolute;
+  left: -66px;
+  width: 54px;
+  top: 0.35em;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  pointer-events: none;
+  user-select: none;
 }
 
-.sheet-editor p {
-  margin: 0.35em 0;
+.sheet-doc h1 {
+  font-size: 19px;
+  line-height: 1.35;
+  margin: 0.9em 0 0.35em;
 }
 
-.sheet-editor ul,
-.sheet-editor ol {
-  margin: 0.35em 0;
-  padding-left: 1.6em;
+.sheet-doc h2 {
+  font-size: 15.5px;
+  line-height: 1.4;
+  margin: 0.8em 0 0.3em;
+}
+
+.sheet-doc > :first-child {
+  margin-top: 0;
+}
+
+.sheet-doc p {
+  margin: 0 0 0.65em;
+}
+
+.sheet-doc ul,
+.sheet-doc ol {
+  margin: 0 0 0.65em;
+  padding-left: 1.5em;
+}
+
+.sheet-doc li {
+  margin: 0.15em 0;
+}
+
+.sheet-doc a {
+  color: var(--accent);
+}
+
+/* The folder's own sheet, above the per-reading previews. */
+.folder-sheet {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  margin-bottom: 22px;
+  overflow: hidden;
+}
+
+.folder-sheet .sheet-head {
+  padding: 9px 12px 6px;
+}
+
+.sheet-scroll.is-folder {
+  max-height: 46vh;
+  padding: 0 12px 12px;
+}
+
+.sheet-scroll.is-folder .sheet-doc {
+  min-height: 180px;
+  padding: 18px 20px 28px;
+  border-radius: var(--radius);
+  border-bottom: 1px solid var(--border);
 }
 
 /* A passage attached from the document; clicking jumps back to it. */

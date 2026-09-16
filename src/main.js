@@ -48,7 +48,7 @@ import {
 } from './chunks.js';
 import { describeRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
-import { renderNoteSheet } from './ui/sheet.js';
+import { renderNoteSheet, noteSheetFollowScroll } from './ui/sheet.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -56,7 +56,7 @@ import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
 import { createQuiz, previewQuiz, scoreAttempt } from './quiz.js';
 import { openSettings } from './ui/settings.js';
-import { el, toast, truncate, uid, openModal, relativeTime } from './util.js';
+import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
 const dom = {
   library: document.getElementById('library'),
@@ -72,6 +72,7 @@ const dom = {
   docBadge: document.getElementById('doc-badge'),
   btnHome: document.getElementById('btn-home'),
   btnOpen: document.getElementById('btn-open'),
+  btnNotes: document.getElementById('btn-notes'),
   btnExport: document.getElementById('btn-export'),
   btnSettings: document.getElementById('btn-settings'),
   dropzone: document.getElementById('dropzone'),
@@ -87,10 +88,11 @@ const dom = {
   countHighlights: document.getElementById('count-highlights'),
   countCards: document.getElementById('count-cards'),
   countQuiz: document.getElementById('count-quiz'),
+  sidebar: document.getElementById('sidebar'),
+  notesPane: document.getElementById('notes-pane'),
   panels: {
     summary: document.getElementById('panel-summary'),
     highlights: document.getElementById('panel-highlights'),
-    notes: document.getElementById('panel-notes'),
     cards: document.getElementById('panel-cards'),
     quiz: document.getElementById('panel-quiz'),
     ask: document.getElementById('panel-ask'),
@@ -132,11 +134,13 @@ const app = {
   bgStudy: null,
   quizView: { mode: 'setup', requested: null, answers: {} },
   folderView: { id: null, tab: 'readings', aggregate: null },
+  toggleNotes,
   openFolder,
   closeFolder,
   renameFolder,
   editFolderReadings,
   removeReadingFromFolder,
+  saveFolderNotes,
   openReadingFromFolder,
   consolidateFolder,
   exportFolderDeck,
@@ -506,6 +510,31 @@ async function renderFolders() {
   }
 }
 
+/* ---------------- notes pane ---------------- */
+
+/**
+ * The notes sheet takes the right side of the reader over from the sidebar:
+ * the document simply narrows, and the tabs come back when notes close. One
+ * pane at a time keeps the reading column wide enough to actually read in.
+ */
+function toggleNotes(next = !state.notesOpen) {
+  const open = Boolean(next) && Boolean(state.doc);
+  if (open === state.notesOpen) {
+    if (open) renderNoteSheet(dom.notesPane, app);
+    return;
+  }
+  state.notesOpen = open;
+  dom.reader.classList.toggle('notes-open', open);
+  dom.sidebar.hidden = open;
+  dom.notesPane.hidden = !open;
+  dom.btnNotes.classList.toggle('is-on', open);
+  dom.btnNotes.setAttribute('aria-pressed', String(open));
+  if (open) {
+    renderNoteSheet(dom.notesPane, app);
+    setTimeout(() => dom.notesPane.querySelector('.sheet-doc')?.focus(), 0);
+  }
+}
+
 /* ---------------- folder screen ---------------- */
 
 async function openFolder(id) {
@@ -521,15 +550,17 @@ async function refreshFolder() {
   const id = app.folderView.id;
   if (!id) return;
   try {
-    const [aggregate, deck, quizzes] = await Promise.all([
+    const [aggregate, deck, quizzes, notes] = await Promise.all([
       window.api.folders.aggregate(id),
       window.api.folders.readDeck(id),
       window.api.folders.readQuizzes(id),
+      window.api.folders.readNotes(id),
     ]);
     if (app.folderView.id !== id) return;
     app.folderView.aggregate = aggregate;
     app.folderView.deck = deck;
     app.folderView.quizzes = quizzes;
+    app.folderView.notes = notes;
   } catch (err) {
     toast(err.message, 'error', 7000);
     closeFolder();
@@ -573,6 +604,27 @@ async function editFolderReadings() {
       renderFolders();
     },
   });
+}
+
+/**
+ * The folder's own sheet. Written straight to the folder's notes.json rather
+ * than into any reading's sidecar — the folder owns this one. Debounced, and
+ * the view's copy is updated in place so a redraw does not lose the text.
+ */
+const flushFolderNotes = debounce(async (id, html) => {
+  try {
+    const saved = await window.api.folders.writeNotes(id, { html });
+    if (app.folderView.id === id) app.folderView.notes = saved;
+  } catch (err) {
+    toast(`Could not save the folder's notes: ${err.message}`, 'error', 7000);
+  }
+}, 700);
+
+function saveFolderNotes(html) {
+  const id = app.folderView.id;
+  if (!id) return;
+  app.folderView.notes = { ...(app.folderView.notes ?? {}), html };
+  flushFolderNotes(id, html);
 }
 
 async function removeReadingFromFolder(readingId) {
@@ -873,6 +925,8 @@ function wireChrome() {
       dom.library.hidden = false;
     }
     dom.btnHome.hidden = true;
+    toggleNotes(false);
+    dom.btnNotes.hidden = true;
     dom.btnExport.hidden = true;
     dom.zoomControls.hidden = true;
     dom.status.hidden = true;
@@ -900,6 +954,8 @@ function wireChrome() {
       render();
     });
   });
+
+  dom.btnNotes.addEventListener('click', () => toggleNotes());
 
   dom.btnExport.addEventListener('click', exportAnki);
 
@@ -942,6 +998,9 @@ function wireShortcuts() {
     } else if (meta && event.key === 'o') {
       event.preventDefault();
       dom.btnOpen.click();
+    } else if (meta && event.shiftKey && event.key.toLowerCase() === 'n' && state.sidecar) {
+      event.preventDefault();
+      toggleNotes();
     } else if (meta && event.key === 'n' && state.sidecar) {
       event.preventDefault();
       newCard();
@@ -1003,6 +1062,7 @@ async function openEntry(libraryId) {
     dom.docBadge.textContent = doc.docType;
     dom.docBadge.hidden = false;
     dom.btnHome.hidden = false;
+    dom.btnNotes.hidden = false;
     dom.btnExport.hidden = false;
     dom.zoomControls.hidden = false;
 
@@ -1311,6 +1371,7 @@ function wireSelection() {
   dom.scroll.addEventListener('mouseup', () => setTimeout(captureSelection, 0));
   dom.scroll.addEventListener('keyup', () => setTimeout(captureSelection, 0));
   dom.scroll.addEventListener('scroll', hideToolbar, { passive: true });
+  dom.scroll.addEventListener('scroll', () => noteSheetFollowScroll(app), { passive: true });
   dom.scroll.addEventListener(
     'scroll',
     () => {
@@ -2048,8 +2109,9 @@ function render() {
     panel.classList.toggle('is-active', panel.dataset.panel === state.tab);
   }
 
+  if (state.notesOpen) renderNoteSheet(dom.notesPane, app);
+
   if (state.tab === 'highlights') renderHighlights(dom.panels.highlights, app);
-  else if (state.tab === 'notes') renderNoteSheet(dom.panels.notes, app);
   else if (state.tab === 'cards') renderCards(dom.panels.cards, app);
   else if (state.tab === 'summary') renderSummary(dom.panels.summary, app);
   else if (state.tab === 'quiz') renderQuiz(dom.panels.quiz, app);

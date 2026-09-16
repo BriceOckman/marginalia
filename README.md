@@ -92,6 +92,36 @@ note** / **Open note**, and **Delete highlight**. Deleting a highlight that has 
 card — it just loses its link back to the passage, and the menu says so before you click.
 `Esc`, scrolling, or clicking anywhere else closes the menu.
 
+### Notes
+
+Highlights live in the margin of the document; **notes** are the other half — the page you write
+*about* a reading rather than on it. The **Notes** button in the header (`⌘⇧N`) opens one: the
+sheet takes the right side of the window over from the tabs, the document narrows beside it, and
+closing it brings the tabs back. One pane at a time, so the reading column stays wide enough to
+actually read in.
+
+The sheet is a single continuous document, not markdown and not one box per page: bold, italic,
+underline, headings, lists and links, typed the way you would type them anywhere else. What it
+adds is **where you were**. Each paragraph is quietly attributed to the place in the reading it
+was written at — page 12 of a PDF, or, in an HTML or DOCX reading that has no pages, the heading
+in view — and the first paragraph of each run prints that label in the left margin. Scroll to a
+new page and keep typing: the next paragraph is filed under the new page, without interrupting the
+sentence you are in. The label is stored on the paragraph itself, so the margin can never drift
+out of step with the text, and the header says where writing lands right now.
+
+The `❝` tool pulls the passage **selected in the document** into the sheet as a linked quote,
+dropped where the caret is. Clicking it later scrolls the document back to that passage and
+flashes it — the same anchoring that highlights use, so it survives a zoom change and reflow.
+Deleting the quote from the sheet drops its stored anchor with it.
+
+Everything autosaves as you type, into the reading's own `annotations.json`. A sheet written
+before this feature became one continuous document is folded into one on open, each old page
+section becoming a run under its page label.
+
+A folder has **a sheet of its own** as well, on its Notes tab: the place for the thinking that
+spans readings rather than sitting inside any one of them. Below it, each reading's sheet is
+previewed read-only under the same margin labels, with a link through to the reading.
+
 ### Known terms
 
 Once a word has a flashcard, every later mention of it is **underlined in green**, and hovering
@@ -492,7 +522,7 @@ Each document gets its own self-contained folder:
 library/
   chapter-5-3fa9c1d2/
     Chapter 5.pdf          ← copy of the original
-    annotations.json       ← highlights, notes, cards, summaries, conversations
+    annotations.json       ← highlights, notes sheet, cards, summaries, conversations
     meta.json              ← where it came from, when it was imported / last opened
     cache/                 ← DOCX→HTML render, OCR results (safe to delete; rebuilt on demand)
 ```
@@ -506,6 +536,7 @@ library/
   _folders/pol-theory-210-k3n9x/
     deck.json                      ← the consolidated flashcard deck (rebuildable)
     quizzes.json                   ← folder quizzes and their attempts
+    notes.json                     ← the folder's own notes sheet
 ```
 
 Deleting a folder removes only its own directory and its line in the index. The readings, their
@@ -548,6 +579,7 @@ App-level state (API key, model) lives in Electron's `userData` directory.
 | --- | --- |
 | `⌘O` | Open a document |
 | `⌘N` | New blank flashcard |
+| `⌘⇧N` | Notes sheet for this reading |
 | `⌘,` | Settings |
 | `⌘+` / `⌘-` | Zoom |
 | `1`–`5` | Highlight the selection in that color |
@@ -582,7 +614,7 @@ text resolves to the correct occurrence and that injected `<script>` and `onerro
 not execute. It also runs auto-study end to end against a canned model reply — checking the blue
 and yellow highlights land on the printed glyphs, that a term the model invented is dropped, that
 each fact's Q/A cards are created and linked to its yellow highlight while a fact whose sentence
-isn't in the text takes its cards with it, that the Notes tab's card-count picker stores its
+isn't in the text takes its cards with it, that the Highlights tab's card-count picker stores its
 choice on the reading, survives a re-render, changes what the next study request asks for, and
 falls back to the Settings default when cleared, that a term already in the deck is not
 highlighted or carded a second time while a genuinely new one still gets through, that a

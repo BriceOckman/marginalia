@@ -8,6 +8,7 @@
  */
 import { el, relativeTime, truncate, thinkingIndicator, openModal, toast } from '../util.js';
 import { summarizeNoteSheet } from '../store.js';
+import { createSheetEditor } from './sheeteditor.js';
 import { describeFolderPlan } from '../folderquiz.js';
 import { filterCards } from '../cardsearch.js';
 import { searchBox, refocusSearch, markedText, kindChip, CARD_PAGE_SIZE } from './panels.js';
@@ -26,6 +27,12 @@ function emptyState(title, body) {
 
 export function renderFolder(host, app) {
   const view = app.folderView;
+
+  // The folder's own sheet autosaves as it is typed in; a redraw triggered by
+  // anything else must not rebuild it from under the caret.
+  const active = document.activeElement;
+  if (active?.classList?.contains('sheet-doc') && host.contains(active)) return;
+
   host.replaceChildren();
 
   if (!view.aggregate) {
@@ -227,11 +234,16 @@ function renderHighlights(host, app, view) {
 /* ------------------------------------------------------------------ */
 
 /**
- * One card per reading with a read-only preview of its notes sheet, filed
- * under the same page labels as in the reader. "Open reading" takes you to
- * the reading itself; sheets are edited there, not here.
+ * The folder's own sheet first — the place for thinking that spans the
+ * readings — then a read-only preview of each reading's sheet, filed under the
+ * same margin labels as in the reader. "Open reading" takes you to the reading
+ * itself; a reading's own sheet is written there, beside its document.
  */
 function renderNoteSheets(host, app, view) {
+  host.append(folderSheet(app, view));
+
+  host.append(heading('Notes from each reading'));
+
   let shown = 0;
   for (const reading of view.aggregate.readings) {
     const preview = summarizeNoteSheet(reading.noteSheet);
@@ -242,11 +254,19 @@ function renderNoteSheets(host, app, view) {
         'div',
         { class: 'folder-group-head' },
         reading.name,
-        preview.length ? el('span', { class: 'count', text: String(preview.length) }) : null
+        preview.length ? el('span', { class: 'count', text: String(preview.length) }) : null,
+        el('div', { style: 'flex:1' }),
+        el('button', {
+          class: 'link-btn',
+          text: 'Open reading →',
+          onclick: () => app.openReadingFromFolder(reading.id),
+        })
       )
     );
     if (preview.length === 0) {
-      card.append(el('p', { class: 'muted', text: 'No notes yet — open the reading and write from its Notes tab.' }));
+      card.append(
+        el('p', { class: 'muted', text: 'No notes yet — open the reading and write in its notes pane.' })
+      );
     } else {
       shown += 1;
       for (const { pageLabel, snippet } of preview) {
@@ -260,24 +280,48 @@ function renderNoteSheets(host, app, view) {
         );
       }
     }
-    card.append(
-      el('button', {
-        class: 'btn',
-        text: 'Open reading',
-        onclick: () => app.openReadingFromFolder(reading.id),
-      })
-    );
     host.append(card);
   }
 
   if (shown === 0) {
     host.append(
-      emptyState(
-        'No notes yet',
-        'Open a reading and take notes from its Notes tab — they will show up here, filed by page.'
-      )
+      el('p', {
+        class: 'muted',
+        style: 'margin-top:4px;',
+        text: 'Open a reading and hit Notes in the header — what you write shows up here, filed by page.',
+      })
     );
   }
+}
+
+/**
+ * The folder's own notes sheet: the same editor as a reading's, without the
+ * margin (there is no document behind it to attribute a paragraph to).
+ */
+function folderSheet(app, view) {
+  const sheet = view.notes ?? { html: '', quotes: [], marks: {} };
+  const api = createSheetEditor({
+    html: sheet.html,
+    placeholder: `Notes across ${view.aggregate?.folder.name ?? 'this folder'} — themes, comparisons, questions for class…`,
+    onSave: (html) => app.saveFolderNotes(html),
+  });
+
+  return el(
+    'section',
+    { class: 'folder-sheet' },
+    el(
+      'header',
+      { class: 'sheet-head' },
+      el('div', { class: 'sheet-title' }, 'Folder notes'),
+      el('div', { style: 'flex:1' }),
+      el('span', {
+        class: 'sheet-count',
+        text: sheet.updatedAt ? `saved ${relativeTime(sheet.updatedAt)}` : 'not saved yet',
+      })
+    ),
+    api.toolbar,
+    el('div', { class: 'sheet-scroll is-folder' }, api.editor)
+  );
 }
 
 /* ------------------------------------------------------------------ */

@@ -41,6 +41,8 @@ import {
   clearDeck,
   readFolderQuizzes,
   writeFolderQuizzes,
+  readFolderNotes,
+  writeFolderNotes,
 } from './lib/folders.js';
 import { readJobs, writeJobs } from './lib/bgjobs.js';
 import fs from 'node:fs';
@@ -256,6 +258,8 @@ handle('folders:deckWrite', (id, deck) => writeDeck(libraryRoot(), id, deck));
 handle('folders:deckClear', (id) => clearDeck(libraryRoot(), id));
 handle('folders:quizzesRead', (id) => readFolderQuizzes(libraryRoot(), id));
 handle('folders:quizzesWrite', (id, quizzes) => writeFolderQuizzes(libraryRoot(), id, quizzes));
+handle('folders:notesRead', (id) => readFolderNotes(libraryRoot(), id));
+handle('folders:notesWrite', (id, sheet) => writeFolderNotes(libraryRoot(), id, sheet));
 
 handle('anki:export', (payload) => buildApkg(payload));
 handle('ocr:page', (payload) => {

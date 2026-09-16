@@ -437,6 +437,15 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
     return bestVisible > 0 ? best : null;
   }
 
+  /**
+   * Where a note written right now belongs: the page in view, labeled the way
+   * the rest of the app labels pages.
+   */
+  function currentMark() {
+    const page = currentPage();
+    return page == null ? null : { key: `page:${page}`, label: `p. ${page}` };
+  }
+
   function scopeElement(scope) {
     const pageNumber = Number(String(scope).split(':')[1]);
     return pages.get(pageNumber) ?? null;
@@ -446,6 +455,7 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
     type: 'pdf',
     pageCount: pdf.numPages,
     currentPage,
+    currentMark,
 
     listScopes: () => Array.from(pages.keys()).map((n) => `page:${n}`),
 

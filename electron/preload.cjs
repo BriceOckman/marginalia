@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld('api', {
     clearDeck: (id) => call('folders:deckClear', id),
     readQuizzes: (id) => call('folders:quizzesRead', id),
     writeQuizzes: (id, quizzes) => call('folders:quizzesWrite', id, quizzes),
+    readNotes: (id) => call('folders:notesRead', id),
+    writeNotes: (id, sheet) => call('folders:notesWrite', id, sheet),
   },
 
   loadDocument: (id) => call('doc:load', id),
