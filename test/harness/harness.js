@@ -347,6 +347,7 @@ async function runAutoStudy(viewer) {
   await runCardCountPicker(viewer, studyRequests);
   await runDeduplication(viewer, studyRequests);
   await runPaintScheduling(viewer);
+  await runNoteSheet(viewer);
 }
 
 /**
@@ -463,6 +464,81 @@ async function runPaintScheduling(viewer) {
  * the same claim, the book's publisher, and a film named in passing — and
  * only the genuinely new item should survive.
  */
+/**
+ * The Notes tab: one sheet per reading, filed into page-labeled sections.
+ * The toolbar renders, the page in view is badged, editors survive
+ * re-renders while editing, and typing autosaves into the sidecar.
+ */
+async function runNoteSheet(viewer) {
+  const { renderNoteSheet } = await import('../../src/ui/sheet.js');
+  const store = await import('../../src/store.js');
+
+  state.doc = { name: 'sample.pdf', libraryId: 'harness' };
+  state.tab = 'notes';
+  state.sidecar = {
+    annotations: [],
+    flashcards: [],
+    conversations: [],
+    summary: { overview: null, sections: [] },
+    autoStudy: {},
+    noteSheet: {
+      updatedAt: null,
+      sections: [
+        { id: 'ns1', page: 1, pageLabel: 'p. 1', html: '<p>First <b>page</b> notes.</p>', quotes: [], updatedAt: null },
+        { id: 'ns2', page: 2, pageLabel: 'p. 2', html: '', quotes: [], updatedAt: null },
+      ],
+    },
+  };
+
+  // Deterministic "page in view" regardless of harness scroll position.
+  const app = { viewer: { ...viewer, currentPage: () => 2 }, render: () => {} };
+  const host = document.createElement('div');
+  document.body.append(host);
+
+  renderNoteSheet(host, app);
+
+  const tools = host.querySelectorAll('.sheet-tool');
+  check('the Notes tab renders a formatting toolbar', tools.length === 9, { tools: tools.length });
+
+  check('page sections render with their labels', host.querySelectorAll('.sheet-section').length === 2);
+  check(
+    'section labels name their pages',
+    host.querySelector('.sheet-section[data-page="1"] .sheet-page-label')?.textContent === 'p. 1'
+  );
+
+  const current = host.querySelector('.sheet-section.is-current');
+  check('the page in view is badged current', current?.dataset.page === '2' && !current.querySelector('.sheet-current-badge').hidden);
+
+  const editors = host.querySelectorAll('.sheet-editor[contenteditable="true"]');
+  check('every section is editable', editors.length === 2);
+
+  // Typing autosaves, and a re-render mid-edit must not swap the editor node.
+  const first = host.querySelector('.sheet-section[data-page="1"] .sheet-editor');
+  first.focus();
+  first.innerHTML = '<p>First <b>page</b> notes. More.</p>';
+  first.dispatchEvent(new Event('input', { bubbles: true }));
+  renderNoteSheet(host, app);
+  check(
+    're-render while editing keeps the same editor node',
+    host.querySelector('.sheet-section[data-page="1"] .sheet-editor') === first
+  );
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const saved = store.getNoteSection(1)?.html ?? '';
+  check('typing autosaves to the sidecar', saved.includes('More.'), { saved });
+
+  // Quote with no document selection explains itself instead of throwing.
+  window.getSelection()?.removeAllRanges();
+  const quoteBtn = [...tools].find((button) => button.textContent === 'Quote');
+  quoteBtn.click();
+  check('Quote with no selection adds nothing', host.querySelectorAll('.note-quote').length === 0);
+  check(
+    'Quote with no selection toasts guidance',
+    document.getElementById('toasts')?.textContent.includes('Select a passage') ?? false
+  );
+
+  host.remove();
+}
+
 async function runDeduplication(viewer, studyRequests) {
   const { coveredSubjects } = await import('../../src/dedupe.js');
   const { filterVocabulary } = await import('../../electron/lib/relevance.js');
@@ -560,7 +636,7 @@ async function runDeduplication(viewer, studyRequests) {
  */
 async function runCardCountPicker(viewer, studyRequests) {
   const store = await import('../../src/store.js');
-  const { renderNotes } = await import('../../src/ui/panels.js');
+  const { renderHighlights } = await import('../../src/ui/panels.js');
   const { resolveCards } = await import('../../src/cardcount.js');
 
   check('the Settings default is what a study request asks for',
@@ -573,7 +649,7 @@ async function runCardCountPicker(viewer, studyRequests) {
     sections: [],
     settings: { autoStudyMaxCards: 3, hasApiKey: true, autoStudy: true },
     autoStudy: null,
-    render: () => renderNotes(host, app),
+    render: () => renderHighlights(host, app),
     focusAnnotation() {},
     createCardFromAnnotation() {},
     askAbout() {},
@@ -587,7 +663,7 @@ async function runCardCountPicker(viewer, studyRequests) {
   app.render();
 
   const select = host.querySelector('.card-count-select');
-  check('the Notes tab offers a card-count picker with every choice',
+  check('the Highlights tab offers a card-count picker with every choice',
     Boolean(select) && select.options.length === 11 && select.value === '3', {
       value: select?.value,
       options: select?.options.length,

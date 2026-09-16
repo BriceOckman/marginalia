@@ -25,6 +25,8 @@ export function emptySidecar(filePath = '') {
     conversations: [],
     quizzes: [],
     autoStudy: {},
+    // One rich-text notes sheet per reading; null until the reader opens the Notes tab.
+    noteSheet: null,
     // Per-reading study preferences; unset fields fall back to Settings.
     studyOptions: {},
   };
@@ -53,6 +55,9 @@ function migrate(data, filePath) {
     merged.studyOptions && typeof merged.studyOptions === 'object' && !Array.isArray(merged.studyOptions)
       ? merged.studyOptions
       : {};
+  // The renderer normalizes the sheet shape; here we just guarantee the key
+  // exists so older sidecars don't read as missing.
+  if (merged.noteSheet !== null && typeof merged.noteSheet !== 'object') merged.noteSheet = null;
 
   return merged;
 }

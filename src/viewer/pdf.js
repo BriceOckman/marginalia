@@ -417,6 +417,26 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
     return wrap ? `page:${wrap.dataset.page}` : null;
   }
 
+  /**
+   * The page most visible in the viewport right now, or null. The notes
+   * sheet uses it to label which page a note belongs to.
+   */
+  function currentPage() {
+    const scrollRect = scroll.getBoundingClientRect();
+    let best = null;
+    let bestVisible = 0;
+    for (const [n, entry] of pages) {
+      const rect = entry.wrap.getBoundingClientRect();
+      const visible =
+        Math.max(0, Math.min(rect.bottom, scrollRect.bottom) - Math.max(rect.top, scrollRect.top));
+      if (visible > bestVisible) {
+        bestVisible = visible;
+        best = n;
+      }
+    }
+    return bestVisible > 0 ? best : null;
+  }
+
   function scopeElement(scope) {
     const pageNumber = Number(String(scope).split(':')[1]);
     return pages.get(pageNumber) ?? null;
@@ -425,6 +445,7 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
   return {
     type: 'pdf',
     pageCount: pdf.numPages,
+    currentPage,
 
     listScopes: () => Array.from(pages.keys()).map((n) => `page:${n}`),
 

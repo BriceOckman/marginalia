@@ -172,6 +172,7 @@ export function aggregateFolder(root, id) {
       docType: entry.meta.docType,
       annotations: sidecar.annotations ?? [],
       flashcards: sidecar.flashcards ?? [],
+      noteSheet: sidecar.noteSheet ?? null,
       autoStudy: sidecar.autoStudy ?? {},
       summary: sidecar.summary ?? { overview: null, sections: [] },
     });

@@ -1,5 +1,5 @@
 /**
- * The folder screen: one class's readings, with their notes, a consolidated
+ * The folder screen: one class's readings, with their highlights, a consolidated
  * flashcard deck, and a quiz that can span any subset of them.
  *
  * Everything here reads from an aggregate of the member readings' sidecars and
@@ -7,6 +7,7 @@
  * consolidated deck.
  */
 import { el, relativeTime, truncate, thinkingIndicator, openModal, toast } from '../util.js';
+import { summarizeNoteSheet } from '../store.js';
 import { describeFolderPlan } from '../folderquiz.js';
 import { filterCards } from '../cardsearch.js';
 import { searchBox, refocusSearch, markedText, kindChip, CARD_PAGE_SIZE } from './panels.js';
@@ -42,7 +43,7 @@ export function renderFolder(host, app) {
       el('h1', { text: folder.name }),
       el('span', {
         class: 'folder-meta',
-        text: `${totals.readings} reading${totals.readings === 1 ? '' : 's'} · ${totals.annotations} notes · ${totals.flashcards} cards`,
+        text: `${totals.readings} reading${totals.readings === 1 ? '' : 's'} · ${totals.annotations} highlights · ${totals.flashcards} cards`,
       }),
       el('div', { style: 'flex:1' }),
       el('button', { class: 'btn', text: 'Add readings', onclick: () => app.editFolderReadings() }),
@@ -50,10 +51,15 @@ export function renderFolder(host, app) {
     )
   );
 
+  const noteSheetCount = view.aggregate.readings.filter(
+    (reading) => summarizeNoteSheet(reading.noteSheet).length > 0
+  ).length;
+
   const tabs = el('nav', { class: 'tabs folder-tabs', role: 'tablist' });
   for (const [key, label, count] of [
     ['readings', 'Readings', totals.readings],
-    ['notes', 'Notes', totals.annotations],
+    ['highlights', 'Highlights', totals.annotations],
+    ['notes', 'Notes', noteSheetCount],
     ['cards', 'Flashcards', totals.flashcards],
     ['quiz', 'Quiz', (view.quizzes ?? []).length],
   ]) {
@@ -89,7 +95,8 @@ export function renderFolder(host, app) {
   }
 
   if (view.tab === 'readings') renderReadings(body, app, view);
-  else if (view.tab === 'notes') renderNotes(body, app, view);
+  else if (view.tab === 'highlights') renderHighlights(body, app, view);
+  else if (view.tab === 'notes') renderNoteSheets(body, app, view);
   else if (view.tab === 'cards') renderCards(body, app, view);
   else renderQuiz(body, app, view);
 }
@@ -116,7 +123,7 @@ function renderReadings(host, app, view) {
           el('div', {
             class: 'recent-meta',
             text: [
-              `${reading.annotations.length} notes`,
+              `${reading.annotations.length} highlights`,
               `${reading.flashcards.length} cards`,
               studied ? `${studied} parts studied` : 'not studied',
               reading.summary?.overview ? 'summarized' : null,
@@ -141,11 +148,11 @@ function renderReadings(host, app, view) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Notes                                                               */
+/* Highlights (annotations)                                              */
 /* ------------------------------------------------------------------ */
 
-function renderNotes(host, app, view) {
-  const filter = view.noteFilter ?? 'all';
+function renderHighlights(host, app, view) {
+  const filter = view.highlightFilter ?? 'all';
 
   const chips = el('div', { class: 'folder-filters' });
   for (const [key, label] of [
@@ -159,7 +166,7 @@ function renderNotes(host, app, view) {
         class: `chip${filter === key ? ' is-on' : ''}`,
         text: label,
         onclick: () => {
-          app.folderView.noteFilter = key;
+          app.folderView.highlightFilter = key;
           app.render();
         },
       })
@@ -175,19 +182,19 @@ function renderNotes(host, app, view) {
 
   let shown = 0;
   for (const reading of view.aggregate.readings) {
-    const notes = reading.annotations.filter(matches);
-    if (notes.length === 0) continue;
-    shown += notes.length;
+    const highlights = reading.annotations.filter(matches);
+    if (highlights.length === 0) continue;
+    shown += highlights.length;
 
     host.append(
       el(
         'div',
         { class: 'folder-group' },
-        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(notes.length) }))
+        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(highlights.length) }))
       )
     );
 
-    for (const annotation of notes.slice(0, 200)) {
+    for (const annotation of highlights.slice(0, 200)) {
       host.append(
         el(
           'div',
@@ -212,7 +219,65 @@ function renderNotes(host, app, view) {
     }
   }
 
-  if (shown === 0) host.append(emptyState('Nothing matches', 'No notes of that kind in this folder yet.'));
+  if (shown === 0) host.append(emptyState('Nothing matches', 'No highlights of that kind in this folder yet.'));
+}
+
+/* ------------------------------------------------------------------ */
+/* Notes (per-reading sheets)                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One card per reading with a read-only preview of its notes sheet, filed
+ * under the same page labels as in the reader. "Open reading" takes you to
+ * the reading itself; sheets are edited there, not here.
+ */
+function renderNoteSheets(host, app, view) {
+  let shown = 0;
+  for (const reading of view.aggregate.readings) {
+    const preview = summarizeNoteSheet(reading.noteSheet);
+    const card = el(
+      'div',
+      { class: 'sheet-preview-card' },
+      el(
+        'div',
+        { class: 'folder-group-head' },
+        reading.name,
+        preview.length ? el('span', { class: 'count', text: String(preview.length) }) : null
+      )
+    );
+    if (preview.length === 0) {
+      card.append(el('p', { class: 'muted', text: 'No notes yet — open the reading and write from its Notes tab.' }));
+    } else {
+      shown += 1;
+      for (const { pageLabel, snippet } of preview) {
+        card.append(
+          el(
+            'div',
+            { class: 'sheet-preview-section' },
+            el('div', { class: 'sheet-preview-label', text: pageLabel }),
+            el('p', { class: 'sheet-preview-text', text: snippet })
+          )
+        );
+      }
+    }
+    card.append(
+      el('button', {
+        class: 'btn',
+        text: 'Open reading',
+        onclick: () => app.openReadingFromFolder(reading.id),
+      })
+    );
+    host.append(card);
+  }
+
+  if (shown === 0) {
+    host.append(
+      emptyState(
+        'No notes yet',
+        'Open a reading and take notes from its Notes tab — they will show up here, filed by page.'
+      )
+    );
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -479,7 +544,7 @@ function renderQuiz(host, app, view) {
         el('span', { class: 'folder-picker-name', text: reading.name }),
         el('span', {
           class: 'folder-picker-meta',
-          text: `${reading.annotations.length} notes`,
+          text: `${reading.annotations.length} highlights`,
         })
       )
     );

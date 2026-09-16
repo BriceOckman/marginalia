@@ -27,10 +27,10 @@ function emptyState(title, body) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Notes                                                               */
+/* Highlights (annotations)                                                */
 /* ------------------------------------------------------------------ */
 
-export function renderNotes(host, app) {
+export function renderHighlights(host, app) {
   const annotations = [...(state.sidecar?.annotations ?? [])].sort(compareAnnotations);
   host.replaceChildren();
 

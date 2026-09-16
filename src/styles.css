@@ -1195,6 +1195,205 @@ button.tag:hover {
   font-style: italic;
 }
 
+/* ---------------- note sheets ---------------- */
+
+.sheet-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 0;
+  margin-bottom: 4px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.sheet-tool {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  min-width: 30px;
+}
+
+.sheet-tool:hover {
+  background: var(--surface-hover, var(--surface));
+  border-color: var(--text-faint);
+}
+
+.sheet-hint {
+  font-size: 12px;
+  color: var(--text-faint);
+  margin: 0 0 12px;
+}
+
+.sheet-section {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+
+.sheet-section.is-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.sheet-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.sheet-page-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+
+.sheet-current-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hl-green);
+  color: var(--text);
+}
+
+.sheet-editor {
+  min-height: 88px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.6;
+  outline: none;
+  word-wrap: break-word;
+}
+
+.sheet-editor:focus {
+  background: var(--surface);
+}
+
+.sheet-editor.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.sheet-editor h1 {
+  font-size: 20px;
+  margin: 0.4em 0 0.3em;
+}
+
+.sheet-editor h2 {
+  font-size: 16px;
+  margin: 0.4em 0 0.3em;
+}
+
+.sheet-editor p {
+  margin: 0.35em 0;
+}
+
+.sheet-editor ul,
+.sheet-editor ol {
+  margin: 0.35em 0;
+  padding-left: 1.6em;
+}
+
+/* A passage attached from the document; clicking jumps back to it. */
+.note-quote {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--hl-yellow-solid, #d9a821);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+  cursor: pointer;
+}
+
+.note-quote blockquote {
+  margin: 0 0 4px;
+  font-style: italic;
+}
+
+.note-quote figcaption {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.note-quote:hover {
+  filter: brightness(0.97);
+}
+
+/* Brief flash at the passage a quote jumps to. */
+.quote-flash {
+  position: absolute;
+  background: var(--hl-yellow);
+  border: 1px solid var(--hl-yellow-solid, #d9a821);
+  border-radius: 3px;
+  opacity: 0.9;
+  pointer-events: none;
+  animation: quote-flash-fade 1.4s ease-out forwards;
+}
+
+@keyframes quote-flash-fade {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Read-only sheet previews in the folder Notes tab. */
+.sheet-preview-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.sheet-preview-card .folder-group-head {
+  margin-bottom: 8px;
+}
+
+.sheet-preview-section {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+
+.sheet-preview-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  margin-bottom: 2px;
+}
+
+.sheet-preview-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.muted {
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
 .card-actions {
   display: flex;
   align-items: center;

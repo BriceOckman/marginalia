@@ -47,7 +47,8 @@ import {
   SINGLE_SHOT_MAX_CHARS,
 } from './chunks.js';
 import { describeRange } from './anchor/text.js';
-import { renderNotes, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { renderNoteSheet } from './ui/sheet.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -83,11 +84,12 @@ const dom = {
   zoomIn: document.getElementById('zoom-in'),
   zoomOut: document.getElementById('zoom-out'),
   status: document.getElementById('viewer-status'),
-  countNotes: document.getElementById('count-notes'),
+  countHighlights: document.getElementById('count-highlights'),
   countCards: document.getElementById('count-cards'),
   countQuiz: document.getElementById('count-quiz'),
   panels: {
     summary: document.getElementById('panel-summary'),
+    highlights: document.getElementById('panel-highlights'),
     notes: document.getElementById('panel-notes'),
     cards: document.getElementById('panel-cards'),
     quiz: document.getElementById('panel-quiz'),
@@ -1405,7 +1407,7 @@ dom.toolbar?.addEventListener('click', async (event) => {
     const annotation = commitHighlight(defaultColor);
     if (annotation) {
       state.activeAnnotationId = annotation.id;
-      state.tab = 'notes';
+      state.tab = 'highlights';
       render();
       setTimeout(() => {
         document.querySelector('.anno.is-active .link-btn')?.click();
@@ -1426,7 +1428,7 @@ dom.toolbar?.addEventListener('click', async (event) => {
 
 async function focusAnnotation(id) {
   state.activeAnnotationId = id;
-  state.tab = 'notes';
+  state.tab = 'highlights';
   render();
   await app.highlighter?.scrollToAnnotation(id);
   app.highlighter?.repaint();
@@ -2035,7 +2037,7 @@ function render() {
   if (!dom.folder.hidden) renderFolder(dom.folder, app);
   if (!state.sidecar) return;
 
-  dom.countNotes.textContent = String(state.sidecar.annotations.length);
+  dom.countHighlights.textContent = String(state.sidecar.annotations.length);
   dom.countCards.textContent = String(state.sidecar.flashcards.length);
   dom.countQuiz.textContent = String((state.sidecar.quizzes ?? []).length);
 
@@ -2046,7 +2048,8 @@ function render() {
     panel.classList.toggle('is-active', panel.dataset.panel === state.tab);
   }
 
-  if (state.tab === 'notes') renderNotes(dom.panels.notes, app);
+  if (state.tab === 'highlights') renderHighlights(dom.panels.highlights, app);
+  else if (state.tab === 'notes') renderNoteSheet(dom.panels.notes, app);
   else if (state.tab === 'cards') renderCards(dom.panels.cards, app);
   else if (state.tab === 'summary') renderSummary(dom.panels.summary, app);
   else if (state.tab === 'quiz') renderQuiz(dom.panels.quiz, app);

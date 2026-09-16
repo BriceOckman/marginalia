@@ -383,13 +383,15 @@ export function getConversation(key) {
 export function upsertConversation(key, { annotationId = null, passage = '', messages }) {
   let conversation = getConversation(key);
   if (!conversation) {
+    const now = new Date().toISOString();
     conversation = {
       id: uid('cv'),
       key,
       annotationId,
       passage,
       messages: [],
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
     state.sidecar.conversations.push(conversation);
   }
@@ -398,4 +400,150 @@ export function upsertConversation(key, { annotationId = null, passage = '', mes
   persist();
   emit('conversations');
   return conversation;
+}
+
+/* ---------------- note sheets ---------------- */
+
+/**
+ * One rich-text notes sheet per reading, split into page-labeled sections.
+ * Notes taken while viewing page N land in page N's section; a passage
+ * selected in the document can be attached as a linked quote.
+ *
+ * noteSheet: {
+ *   updatedAt: iso,
+ *   sections: [
+ *     { id, page: number|null, pageLabel, html,
+ *       quotes: [ { id, text, scope, selector } ], updatedAt: iso },
+ *   ],
+ * }
+ *
+ * Saves deliberately do not emit: the sheet editor autosaves on every
+ * keystroke, and an emit would re-render the panel from under the caret.
+ * The debounced persist() still emits 'saved' once the write lands, and the
+ * sheet render is idempotent so that redraw is a no-op.
+ */
+
+/** Bring a stored sheet (possibly from an older sidecar) into shape. Pure. */
+export function normalizeNoteSheet(raw) {
+  const sections = Array.isArray(raw?.sections) ? raw.sections : [];
+  const clean = sections
+    .filter((section) => section && typeof section === 'object')
+    .map((section) => ({
+      id: String(section.id ?? uid('ns')),
+      page: typeof section.page === 'number' ? section.page : null,
+      pageLabel: String(
+        section.pageLabel ?? (typeof section.page === 'number' ? `p. ${section.page}` : 'Notes')
+      ),
+      html: typeof section.html === 'string' ? section.html : '',
+      quotes: Array.isArray(section.quotes)
+        ? section.quotes
+            .filter((quote) => quote && typeof quote === 'object' && quote.id && quote.scope && quote.selector)
+            .map((quote) => ({
+              id: String(quote.id),
+              text: String(quote.text ?? ''),
+              scope: String(quote.scope),
+              selector: quote.selector,
+            }))
+        : [],
+      updatedAt: typeof section.updatedAt === 'string' ? section.updatedAt : null,
+    }));
+  clean.sort((a, b) => (a.page ?? Number.MAX_SAFE_INTEGER) - (b.page ?? Number.MAX_SAFE_INTEGER));
+  return {
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : null,
+    sections: clean,
+  };
+}
+
+/** The open reading's sheet, normalizing the container when it is missing. */
+export function getNoteSheet() {
+  if (!state.sidecar) return null;
+  state.sidecar.noteSheet = normalizeNoteSheet(state.sidecar.noteSheet);
+  return state.sidecar.noteSheet;
+}
+
+/** The section for a page (or the single unpaged section), without creating it. */
+export function getNoteSection(page) {
+  const sheet = getNoteSheet();
+  if (!sheet) return null;
+  return sheet.sections.find((section) => section.page === (page ?? null)) ?? null;
+}
+
+/** The section for a page, creating it the first time the reader needs a place to write. */
+export function ensureNoteSection(page, pageLabel = null) {
+  const sheet = getNoteSheet();
+  if (!sheet) return null;
+  // NB: search sheet.sections directly — getNoteSection() would re-normalize
+  // into a fresh object and orphan the push below.
+  const key = page ?? null;
+  let section = sheet.sections.find((item) => item.page === key);
+  if (!section) {
+    const now = new Date().toISOString();
+    section = {
+      id: uid('ns'),
+      page: key,
+      pageLabel: pageLabel ?? (key != null ? `p. ${key}` : 'Notes'),
+      html: '',
+      quotes: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    sheet.sections.push(section);
+    sheet.sections.sort((a, b) => (a.page ?? Number.MAX_SAFE_INTEGER) - (b.page ?? Number.MAX_SAFE_INTEGER));
+  }
+  return section;
+}
+
+function touchNoteSheet(sheet) {
+  sheet.updatedAt = new Date().toISOString();
+  persist();
+}
+
+/** Drop quote metadata whose figure was deleted from the section HTML. */
+function pruneQuotes(section) {
+  const ids = new Set([...section.html.matchAll(/data-quote-id="([^"]+)"/g)].map((match) => match[1]));
+  section.quotes = section.quotes.filter((quote) => ids.has(quote.id));
+}
+
+/** Replace a section's HTML (already sanitized by the caller). */
+export function saveNoteSection(id, html) {
+  const sheet = getNoteSheet();
+  if (!sheet) return null;
+  const section = sheet.sections.find((item) => item.id === id);
+  if (!section) return null;
+  section.html = html;
+  pruneQuotes(section);
+  section.updatedAt = new Date().toISOString();
+  touchNoteSheet(sheet);
+  return section;
+}
+
+/** Attach a document passage as a linked quote; returns the quote id. */
+export function addNoteQuote(sectionId, { text, scope, selector }) {
+  const sheet = getNoteSheet();
+  if (!sheet) return null;
+  const section = sheet.sections.find((item) => item.id === sectionId);
+  if (!section) return null;
+  const quote = { id: uid('nq'), text: String(text ?? ''), scope: String(scope), selector };
+  section.quotes.push(quote);
+  section.updatedAt = new Date().toISOString();
+  touchNoteSheet(sheet);
+  return quote.id;
+}
+
+/** Plain-text preview of a sheet for the folder view: [{ pageLabel, snippet }]. Pure. */
+export function summarizeNoteSheet(noteSheet, maxChars = 220) {
+  const sheet = normalizeNoteSheet(noteSheet);
+  const out = [];
+  for (const section of sheet.sections) {
+    const text = section.html
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) continue;
+    out.push({
+      pageLabel: section.pageLabel,
+      snippet: text.length > maxChars ? `${text.slice(0, maxChars).trimEnd()}…` : text,
+    });
+  }
+  return out;
 }

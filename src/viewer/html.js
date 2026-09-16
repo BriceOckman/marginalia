@@ -128,6 +128,8 @@ export function mountHtml(scroll, doc) {
     },
 
     getZoom: () => fontScale,
+    /** Single-scope documents have no pages; the sheet gets one section. */
+    currentPage: () => null,
     async setZoom(next) {
       fontScale = Math.min(2.2, Math.max(0.7, next));
       content.style.fontSize = `${(17.5 * fontScale).toFixed(1)}px`;

@@ -76,9 +76,10 @@
         <aside class="sidebar" id="sidebar">
           <nav class="tabs" role="tablist">
             <button class="tab is-active" data-tab="summary" role="tab">Summary</button>
-            <button class="tab" data-tab="notes" role="tab">
-              Notes <span class="count" id="count-notes">0</span>
+            <button class="tab" data-tab="highlights" role="tab">
+              Highlights <span class="count" id="count-highlights">0</span>
             </button>
+            <button class="tab" data-tab="notes" role="tab">Notes</button>
             <button class="tab" data-tab="cards" role="tab">
               Cards <span class="count" id="count-cards">0</span>
             </button>
@@ -89,6 +90,7 @@
           </nav>
           <div class="tab-panels">
             <section class="panel is-active" data-panel="summary" id="panel-summary"></section>
+            <section class="panel" data-panel="highlights" id="panel-highlights"></section>
             <section class="panel" data-panel="notes" id="panel-notes"></section>
             <section class="panel" data-panel="cards" id="panel-cards"></section>
             <section class="panel" data-panel="quiz" id="panel-quiz"></section>
