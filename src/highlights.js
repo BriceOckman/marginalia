@@ -37,6 +37,20 @@ import { el } from './util.js';
  *                             so the caller can rank overlapping marks
  * @param opts.terms        () => term index (see terms.js); omit for no markers
  */
+/**
+ * Should this annotation's fill be painted? The notes-tab toggles hide the
+ * vocab and fact fills; the known-term underlines are painted separately and
+ * are never affected.
+ *
+ * Pure; unit-tested.
+ */
+export function layerVisible(annotation, layers = state.hlLayers) {
+  const tags = annotation?.tags ?? [];
+  if (layers?.vocab === false && tags.includes('vocab')) return false;
+  if (layers?.fact === false && tags.includes('fact')) return false;
+  return true;
+}
+
 export function createHighlighter(
   viewer,
   {
@@ -239,6 +253,9 @@ export function createHighlighter(
     const occupied = [];
 
     for (const annotation of annotationsFor(scope)) {
+      // A hidden layer paints nothing and occupies nothing, so the term
+      // underlines — which always paint — cover the word instead.
+      if (!layerVisible(annotation)) continue;
       const hit = resolveSelector(index, annotation.selector);
       if (!hit) {
         resolution.set(annotation.id, 'missing');

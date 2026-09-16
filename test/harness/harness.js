@@ -220,7 +220,7 @@ async function runPdf() {
   result.rendered = true;
 }
 
-/** Auto-study with a canned model reply: blue vocab + card, yellow fact, both anchored to glyphs. */
+/** Auto-study with a canned model reply: green vocab + card, yellow fact, both anchored to glyphs. */
 async function runAutoStudy(viewer) {
   state.doc = { name: 'sample.pdf', libraryId: 'harness' };
   state.settings = { autoStudy: true, hasApiKey: true };
@@ -277,7 +277,7 @@ async function runAutoStudy(viewer) {
   const annotations = state.sidecar.annotations;
   const vocab = annotations.filter((a) => a.tags?.includes('vocab'));
   const facts = annotations.filter((a) => a.tags?.includes('fact'));
-  check('vocabulary present in text becomes blue highlights', vocab.length === 2 && vocab.every((a) => a.color === 'blue'), {
+  check('vocabulary present in text becomes green highlights', vocab.length === 2 && vocab.every((a) => a.color === 'green'), {
     terms: vocab.map((a) => a.selector.exact),
   });
   check('a term absent from the text is dropped, not invented', !vocab.some((a) => /not in the document/i.test(a.selector.exact)));

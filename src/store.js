@@ -10,6 +10,12 @@ export const state = {
   tab: 'summary',
   saving: false,
   dirty: false,
+  /**
+   * Notes-tab toggles for the highlight fills painted on the document.
+   * Turning a layer off hides its fills; the known-term underlines always
+   * paint regardless. Session-scoped, not stored in the sidecar.
+   */
+  hlLayers: { vocab: true, fact: true },
 };
 
 export function subscribe(fn) {

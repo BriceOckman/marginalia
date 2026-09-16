@@ -564,8 +564,22 @@ body.platform-darwin .titlebar-inner {
   color: var(--text-dim);
 }
 
+/* The vocab / fact tags in the notes header are layer toggles. */
+button.tag {
+  font: inherit;
+  cursor: pointer;
+}
+
+button.tag:hover {
+  filter: brightness(0.95);
+}
+
+.tag.is-off {
+  opacity: 0.45;
+}
+
 .tag.vocab {
-  background: var(--hl-blue);
+  background: var(--hl-green);
   border-color: transparent;
   color: var(--text);
 }

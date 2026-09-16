@@ -3,7 +3,7 @@
  * HTML/DOCX document) becomes available, ask the model for the vocabulary
  * worth learning and the facts worth remembering, then:
  *
- *   - vocabulary  → blue highlight at its first occurrence + a flashcard
+ *   - vocabulary  → green highlight at its first occurrence + a flashcard
  *                   (term on the front, definition on the back)
  *   - facts       → yellow highlight of the verbatim span
  *
@@ -30,7 +30,7 @@ import { findPhrase, selectorFromText } from './anchor/text.js';
 import { resolveCards } from './cardcount.js';
 import { createDuplicateIndex, coveredSubjects } from './dedupe.js';
 
-export const VOCAB_COLOR = 'blue';
+export const VOCAB_COLOR = 'green';
 export const FACT_COLOR = 'yellow';
 
 /**
