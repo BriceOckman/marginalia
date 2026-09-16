@@ -27,6 +27,7 @@ import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
 import { createHighlighter } from './highlights.js';
 import { buildTermIndex } from './terms.js';
+import { applyDraftedBack } from './carddraft.js';
 import { createDuplicateIndex } from './dedupe.js';
 import {
   openHighlightMenu,
@@ -1551,13 +1552,10 @@ async function createCardFromAnnotation(annotationId) {
 
   if (app.settings.hasApiKey) {
     const text = await draftCardBack(card);
-    if (text) {
-      const fresh = state.sidecar.flashcards.find((item) => item.id === card.id);
-      if (fresh && !fresh.back) {
-        fresh.back = text;
-        render();
-      }
-    }
+    // applyDraftedBack persists and re-emits, so the term index (and the
+    // word's hover tooltip) picks up the definition; a back the user typed
+    // while the draft was in flight wins instead.
+    if (text && !applyDraftedBack(card.id, text)) render();
   }
 }
 
