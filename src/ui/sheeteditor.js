@@ -66,14 +66,25 @@ export function caretBlock(editor) {
 }
 
 /**
- * Attribute the block being written to, then re-label the margin: a label
- * shows on the first block of each run and nowhere else, so joining or
- * splitting paragraphs cannot leave a stale one behind.
+ * Attribute the block being written to.
+ *
+ * "Has no mark yet" is not enough to go on: pressing Enter splits the current
+ * block and the new one arrives carrying a copy of its attributes, so a
+ * paragraph started on page 6 would claim to have been written on page 1. What
+ * settles it is whether the block holds any text yet — a block still empty
+ * when the writer starts belongs where the writer is now, whatever it
+ * inherited. A block that already has text keeps its mark, so splitting an old
+ * paragraph in two does not re-file its second half.
+ *
+ * `wasEmpty` is the same question asked about the keystroke that is being
+ * handled: by the time the first character has landed the block is no longer
+ * empty, but it was a moment ago.
  */
-function markCaretBlock(editor, mark) {
+function markCaretBlock(editor, mark, wasEmpty) {
   const block = caretBlock(editor);
   if (!block || !mark?.key) return;
-  if (!block.dataset.mark) block.dataset.mark = mark.key;
+  const starting = wasEmpty || !block.textContent.trim();
+  if (!block.dataset.mark || starting) block.dataset.mark = mark.key;
 }
 
 function relabel(editor, labelFor) {
@@ -172,12 +183,17 @@ export function createSheetEditor({
   });
 
   const save = debounce(() => onSave?.(cleanSheetHtml(editor.innerHTML)), 600);
+
+  // What the caret's block looked like before the keystroke now being handled.
+  let before = { block: null, empty: false };
   const labelFor = (mark) => labelOf(mark) ?? (markFor?.()?.key === mark ? markFor()?.label ?? null : null);
 
   function afterEdit() {
     if (!editor.firstChild) editor.innerHTML = '<p><br></p>';
     if (markFor) {
-      markCaretBlock(editor, markFor());
+      const block = caretBlock(editor);
+      const wasEmpty = before.block === block && before.empty;
+      markCaretBlock(editor, markFor(), wasEmpty);
       relabel(editor, labelFor);
     }
     editor.classList.toggle('is-empty', !editor.textContent.trim());
@@ -255,6 +271,13 @@ export function createSheetEditor({
       button.classList.toggle('is-on', Boolean(on));
     }
   }
+
+  // Before the browser touches the DOM: remember whether the block the caret
+  // sits in is still empty (see markCaretBlock).
+  editor.addEventListener('keydown', () => {
+    const block = caretBlock(editor);
+    before = { block, empty: block ? !block.textContent.trim() : false };
+  });
 
   editor.addEventListener('input', afterEdit);
   editor.addEventListener('keyup', refreshToolbar);

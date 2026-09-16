@@ -492,9 +492,11 @@ async function runNoteSheet(viewer) {
     },
   };
 
-  // Deterministic "where am I reading" regardless of harness scroll position.
+  // Deterministic "where am I reading" regardless of harness scroll position;
+  // moving it stands in for the reader scrolling to another page.
+  let mark = { key: 'page:2', label: 'p. 2' };
   const app = {
-    viewer: { ...viewer, currentMark: () => ({ key: 'page:2', label: 'p. 2' }) },
+    viewer: { ...viewer, currentMark: () => mark },
     render: () => {},
     toggleNotes: () => {},
   };
@@ -533,6 +535,35 @@ async function runNoteSheet(viewer) {
 
   check('a new paragraph is filed under the page in view', fresh.dataset.mark === 'page:2', { mark: fresh.dataset.mark });
   check('only the first block of a run is labelled', !fresh.hasAttribute('data-gutter'));
+
+  // Enter on a new page: the browser splits the block and the new one arrives
+  // carrying a copy of the old block's mark, so writing on page 5 must not go
+  // on claiming to have happened on page 2.
+  const last = editor.lastElementChild;
+  const end = document.createRange();
+  end.selectNodeContents(last);
+  end.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(end);
+  editor.focus();
+  mark = { key: 'page:5', label: 'p. 5' };
+  document.execCommand('insertParagraph');
+  document.execCommand('insertText', false, 'Written after scrolling on.');
+  const born = editor.lastElementChild;
+  check('a paragraph begun on another page is filed under that page', born.dataset.mark === 'page:5', {
+    mark: born.dataset.mark,
+    text: born.textContent,
+  });
+  check('and opens a run of its own in the margin', born.dataset.gutter === 'p. 5', { gutter: born.dataset.gutter });
+
+  // Carrying on inside a paragraph keeps it where it started, even after the
+  // reader has scrolled away from that page.
+  mark = { key: 'page:6', label: 'p. 6' };
+  document.execCommand('insertText', false, ' Same sentence, later page.');
+  check('carrying on in a paragraph leaves it where it began', born.dataset.mark === 'page:5', {
+    mark: born.dataset.mark,
+  });
+  mark = { key: 'page:2', label: 'p. 2' };
 
   // A re-render mid-edit must not swap the editor node out.
   renderNoteSheet(host, app);
