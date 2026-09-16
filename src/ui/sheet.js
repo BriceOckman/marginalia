@@ -5,14 +5,17 @@
  * One continuous document, not markdown: the writer types, and each paragraph
  * is quietly attributed to where they were reading — page 4 of a PDF, or the
  * heading in view in an HTML/DOCX reading — with that label printed in the
- * margin beside the first paragraph of each run. A passage selected in the
- * document can be pulled in as a linked quote that jumps back to it.
+ * margin beside the first paragraph of each run.
+ *
+ * A passage comes in from the document rather than from this pane: select it
+ * in the reading and press Note, and it arrives as a quote where the caret
+ * last was, still anchored, so clicking it later jumps back to the passage.
  *
  * The render is idempotent. The editor autosaves as you type, and a store emit
  * (including the debounced 'saved' after our own write) must never rebuild the
  * editor from under the caret.
  */
-import { rangeToOffsets, selectorFromText, resolveSelector, rectsForRange } from '../anchor/text.js';
+import { resolveSelector, rectsForRange } from '../anchor/text.js';
 import {
   state,
   getNoteSheet,
@@ -24,7 +27,7 @@ import {
 } from '../store.js';
 import { el, toast } from '../util.js';
 
-import { createSheetEditor, caretBlock } from './sheeteditor.js';
+import { createSheetEditor } from './sheeteditor.js';
 
 /** Where notes written right now belong: the page, or the heading, in view. */
 function currentMark(app) {
@@ -50,55 +53,62 @@ function placeCaret(node) {
   selection?.addRange(range);
 }
 
-function attachQuote(app, editor, afterEdit) {
-  const viewer = app.viewer;
-  const selection = window.getSelection();
-  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-  const scope = range && !range.collapsed && viewer ? viewer.scopeForNode(range.commonAncestorContainer) : null;
-  if (!scope) {
-    toast('Select a passage in the document first, then attach it as a quote.');
-    return;
+/**
+ * Pull the passage selected in the document into the sheet.
+ *
+ * Called from the selection toolbar's Note button while this pane is open. It
+ * works from the selection the toolbar already captured (`app.pendingSelection`)
+ * rather than from the live selection, which clicking the button collapses,
+ * and it drops the quote where the writer last had the caret in the sheet —
+ * the caret is not in the sheet at that moment, which is why the editor
+ * remembers its last block.
+ *
+ * Nothing is painted on the document: a passage quoted into the sheet is not a
+ * highlight, it is a note that happens to start in someone else's words.
+ */
+export function insertSelectionAsQuote(app) {
+  if (!sheet) {
+    toast('Open Notes first, then press Note to quote a passage into it.');
+    return false;
   }
 
-  let index = null;
-  try {
-    index = viewer.scopeIndex(scope);
-  } catch {
-    index = null;
+  const pending = app.pendingSelection;
+  const text = pending?.selector?.exact?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!pending?.scope || !text) {
+    toast('Select a passage in the document first, then press Note.');
+    return false;
   }
-  if (!index) {
-    toast('That passage is not readable right now.');
-    return;
-  }
-
-  const { start, end } = rangeToOffsets(index, range);
-  if (end - start < 3) {
+  if (text.length < 3) {
     toast('Select a longer passage.');
-    return;
+    return false;
   }
 
-  const selector = selectorFromText(index.text, start, end);
-  const text = index.text.slice(start, end).replace(/\s+/g, ' ').trim().slice(0, 280);
-  const id = addNoteQuote({ text, scope, selector });
-  if (!id) return;
+  const id = addNoteQuote({ text: text.slice(0, 280), scope: pending.scope, selector: pending.selector });
+  if (!id) return false;
 
+  const editor = sheet.editor;
   const mark = currentMark(app);
   const figure = el(
     'figure',
     { class: 'note-quote', 'data-quote-id': id, ...(mark ? { 'data-mark': mark.key } : {}) },
-    el('blockquote', {}, `“${text}”`),
+    el('blockquote', {}, `“${text.slice(0, 280)}”`),
     el('figcaption', {}, mark ? `${mark.label} · click to jump back` : 'click to jump back')
   );
 
-  // Drop it where the writer was, so a quote lands in the flow of the thought.
-  const block = caretBlock(editor);
+  // Where the writer was last writing, so a quote lands in the flow of the
+  // thought rather than at the bottom of the page.
+  const block = sheet.lastBlock?.() ?? editor.lastElementChild;
   if (block) block.after(figure);
   else editor.append(figure);
+
+  // Leave a line under it, with the caret in it, ready to be written in.
   const after = el('p', {}, el('br'));
   figure.after(after);
+  editor.focus();
   placeCaret(after);
-  afterEdit();
-  toast('Quote attached — click it later to jump back to the passage.');
+  sheet.afterEdit();
+  after.scrollIntoView({ block: 'nearest' });
+  return true;
 }
 
 async function jumpToQuote(app, quote) {
@@ -171,14 +181,6 @@ function buildPane(host, app) {
       return mark;
     },
     labelOf: (mark) => getNoteSheet()?.marks?.[mark] ?? null,
-    extraTools: [
-      {
-        cmd: 'quote',
-        label: '❝',
-        title: 'Attach the passage selected in the document',
-        run: (editor, afterEdit) => attachQuote(app, editor, afterEdit),
-      },
-    ],
   });
 
   const where = el('span', { class: 'sheet-where' });

@@ -506,7 +506,11 @@ async function runNoteSheet(viewer) {
   renderNoteSheet(host, app);
 
   const tools = host.querySelectorAll('.sheet-tool');
-  check('the notes pane renders a formatting toolbar', tools.length === 10, { tools: tools.length });
+  check('the notes pane renders a formatting toolbar', tools.length === 8, { tools: tools.length });
+  check(
+    'the sheet toolbar offers no link or quote tool of its own',
+    ![...tools].some((button) => ['link', 'quote'].includes(button.dataset.cmd))
+  );
 
   const editor = host.querySelector('.sheet-doc[contenteditable="true"]');
   check('the sheet is one continuous editor', Boolean(editor) && host.querySelectorAll('.sheet-doc').length === 1);
@@ -573,14 +577,39 @@ async function runNoteSheet(viewer) {
   const saved = store.getNoteSheet()?.html ?? '';
   check('typing autosaves to the sidecar', saved.includes('A third thought'), { saved: saved.slice(0, 120) });
 
-  // Quote with no document selection explains itself instead of throwing.
-  window.getSelection()?.removeAllRanges();
-  const quoteBtn = [...tools].find((button) => button.dataset.cmd === 'quote');
-  quoteBtn.click();
-  check('Quote with no selection adds nothing', host.querySelectorAll('.note-quote').length === 0);
+  // Note, with nothing selected in the document, explains itself.
+  const { insertSelectionAsQuote } = await import('../../src/ui/sheet.js');
+  app.pendingSelection = null;
+  check('Note with no selection quotes nothing', insertSelectionAsQuote(app) === false);
+  check('Note with no selection adds nothing', host.querySelectorAll('.note-quote').length === 0);
   check(
-    'Quote with no selection toasts guidance',
+    'Note with no selection toasts guidance',
     document.getElementById('toasts')?.textContent.includes('Select a passage') ?? false
+  );
+
+  // Note, with a passage selected in the document, lands a quote in the sheet
+  // where the writer last was — and paints nothing on the document.
+  const scope = viewer.listScopes()[0];
+  const index = viewer.scopeIndex(scope);
+  const exact = index.text.slice(40, 120);
+  app.pendingSelection = {
+    scope,
+    selector: { start: 40, end: 120, exact, prefix: index.text.slice(0, 40), suffix: index.text.slice(120, 160) },
+  };
+  const before = state.sidecar.annotations.length;
+  check('Note quotes the selected passage into the sheet', insertSelectionAsQuote(app) === true);
+
+  const figure = host.querySelector('.note-quote');
+  check('the quote carries the passage', figure?.textContent.includes(exact.slice(0, 30).trim()) ?? false);
+  check('the quote is anchored for the jump back', Boolean(store.getNoteQuote(figure?.dataset.quoteId)));
+  check('quoting into the sheet paints no highlight', state.sidecar.annotations.length === before, {
+    annotations: state.sidecar.annotations.length,
+  });
+  check('a line is left under the quote to carry on writing in', figure?.nextElementSibling?.tagName === 'P');
+  check(
+    'the quote lands where the writer last was, not at the end',
+    figure?.previousElementSibling === born,
+    { after: figure?.previousElementSibling?.textContent?.slice(0, 40) }
   );
 
   state.notesOpen = false;

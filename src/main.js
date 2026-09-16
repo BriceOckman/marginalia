@@ -48,7 +48,7 @@ import {
 } from './chunks.js';
 import { describeRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
-import { renderNoteSheet, noteSheetFollowScroll } from './ui/sheet.js';
+import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -73,6 +73,7 @@ const dom = {
   btnHome: document.getElementById('btn-home'),
   btnOpen: document.getElementById('btn-open'),
   btnNotes: document.getElementById('btn-notes'),
+  btnNote: document.querySelector('.selection-toolbar [data-action="note"]'),
   btnExport: document.getElementById('btn-export'),
   btnSettings: document.getElementById('btn-settings'),
   dropzone: document.getElementById('dropzone'),
@@ -1421,6 +1422,14 @@ function captureSelection() {
 }
 
 function showToolbar(range) {
+  // Note does one of two things, and says which: with the sheet open it pulls
+  // the passage in as a quote, with the sheet closed it annotates the passage
+  // in the margin the way it always has.
+  dom.btnNote.textContent = state.notesOpen ? 'To notes' : 'Note';
+  dom.btnNote.title = state.notesOpen
+    ? 'Quote this passage into your notes'
+    : 'Highlight this passage and write a note on it';
+
   const rect = range.getBoundingClientRect();
   dom.toolbar.hidden = false;
   const width = dom.toolbar.offsetWidth;
@@ -1464,7 +1473,12 @@ dom.toolbar?.addEventListener('click', async (event) => {
 
   const defaultColor = app.settings.highlightColors?.[0] ?? 'yellow';
 
-  if (action === 'note') {
+  if (action === 'note' && state.notesOpen) {
+    // The sheet is open: the passage belongs in it, and nothing is painted on
+    // the document — a quote in the sheet is a note, not a highlight.
+    insertSelectionAsQuote(app);
+    hideToolbar();
+  } else if (action === 'note') {
     const annotation = commitHighlight(defaultColor);
     if (annotation) {
       state.activeAnnotationId = annotation.id;

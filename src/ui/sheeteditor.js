@@ -13,7 +13,7 @@
  */
 import DOMPurify from 'dompurify';
 
-import { debounce, el, openModal, toast } from '../util.js';
+import { debounce, el } from '../util.js';
 
 const SHEET_TAGS = [
   'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's',
@@ -114,40 +114,7 @@ const TOOLS = [
   { sep: true },
   { cmd: 'bullets', label: '•', title: 'Bulleted list' },
   { cmd: 'numbered', label: '1.', title: 'Numbered list' },
-  { cmd: 'link', label: '↗', title: 'Link the selected text' },
 ];
-
-function insertLink(editor, save) {
-  const selection = window.getSelection();
-  const saved = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
-  if (!saved || saved.collapsed) {
-    toast('Select some text first, then add a link.');
-    return;
-  }
-  openModal((close) => {
-    const input = el('input', { type: 'url', placeholder: 'https://…', style: 'width:320px;max-width:80vw;' });
-    const go = () => {
-      const url = input.value.trim();
-      close();
-      if (!url) return;
-      editor.focus();
-      selection.removeAllRanges();
-      selection.addRange(saved);
-      document.execCommand('createLink', false, url);
-      save();
-    };
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') go();
-    });
-    return el(
-      'div',
-      { style: 'display:flex;gap:8px;align-items:center;' },
-      input,
-      el('button', { class: 'btn', text: 'Add link', onclick: go }),
-      el('button', { class: 'btn btn-ghost', text: 'Cancel', onclick: close })
-    );
-  });
-}
 
 /* ------------------------------------------------------------------ */
 /* the editor                                                          */
@@ -186,6 +153,16 @@ export function createSheetEditor({
 
   // What the caret's block looked like before the keystroke now being handled.
   let before = { block: null, empty: false };
+
+  // Where the writer last had the caret. Pulling a passage in from the
+  // document moves the selection out of the sheet, so the insertion point has
+  // to be remembered rather than read at the time.
+  let lastBlock = null;
+
+  function rememberCaret() {
+    const block = caretBlock(editor);
+    if (block) lastBlock = block;
+  }
   const labelFor = (mark) => labelOf(mark) ?? (markFor?.()?.key === mark ? markFor()?.label ?? null : null);
 
   function afterEdit() {
@@ -222,9 +199,6 @@ export function createSheetEditor({
         break;
       case 'numbered':
         document.execCommand('insertOrderedList', false, null);
-        break;
-      case 'link':
-        insertLink(editor, save);
         break;
       default:
         break;
@@ -279,9 +253,18 @@ export function createSheetEditor({
     before = { block, empty: block ? !block.textContent.trim() : false };
   });
 
-  editor.addEventListener('input', afterEdit);
-  editor.addEventListener('keyup', refreshToolbar);
-  editor.addEventListener('mouseup', refreshToolbar);
+  editor.addEventListener('input', () => {
+    rememberCaret();
+    afterEdit();
+  });
+  editor.addEventListener('keyup', () => {
+    rememberCaret();
+    refreshToolbar();
+  });
+  editor.addEventListener('mouseup', () => {
+    rememberCaret();
+    refreshToolbar();
+  });
   editor.addEventListener('blur', () => {
     save.flush?.();
     onSave?.(cleanSheetHtml(editor.innerHTML));
@@ -309,6 +292,8 @@ export function createSheetEditor({
     save: () => onSave?.(cleanSheetHtml(editor.innerHTML)),
     afterEdit,
     focus: () => editor.focus(),
+    /** The block the writer last had the caret in, if it is still in the sheet. */
+    lastBlock: () => (lastBlock?.parentElement === editor ? lastBlock : null),
     isFocused: () => editor.contains(document.activeElement) || editor === document.activeElement,
   };
 }

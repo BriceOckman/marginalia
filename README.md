@@ -101,7 +101,7 @@ closing it brings the tabs back. One pane at a time, so the reading column stays
 actually read in.
 
 The sheet is a single continuous document, not markdown and not one box per page: bold, italic,
-underline, headings, lists and links, typed the way you would type them anywhere else. What it
+underline, headings and lists, typed the way you would type them anywhere else. What it
 adds is **where you were**. Each paragraph is quietly attributed to the place in the reading it
 was written at — page 12 of a PDF, or, in an HTML or DOCX reading that has no pages, the heading
 in view — and the first paragraph of each run prints that label in the left margin. Scroll to a
@@ -109,10 +109,17 @@ new page and keep typing: the next paragraph is filed under the new page, withou
 sentence you are in. The label is stored on the paragraph itself, so the margin can never drift
 out of step with the text, and the header says where writing lands right now.
 
-The `❝` tool pulls the passage **selected in the document** into the sheet as a linked quote,
-dropped where the caret is. Clicking it later scrolls the document back to that passage and
-flashes it — the same anchoring that highlights use, so it survives a zoom change and reflow.
-Deleting the quote from the sheet drops its stored anchor with it.
+A passage gets into the sheet from the **document**, not from the sheet's own toolbar. Select it
+in the reading and press **Note** in the selection toolbar: with the sheet open, that button reads
+*To notes* and drops the passage in as a quote, where you were last writing, with a line under it
+to carry on in. Nothing is painted on the document — a quote in the sheet is a note, not a
+highlight. Clicking the quote later scrolls the reading back to that passage and flashes it, using
+the same anchoring highlights use, so it survives a zoom change and a reflow. Deleting the quote
+from the sheet drops its stored anchor with it.
+
+With the sheet **closed**, Note does what it always did: highlights the passage in the default
+color and opens a margin note on it in the Highlights tab. One button, and it says which of the
+two it will do before you press it.
 
 Everything autosaves as you type, into the reading's own `annotations.json`. A sheet written
 before this feature became one continuous document is folded into one on open, each old page
