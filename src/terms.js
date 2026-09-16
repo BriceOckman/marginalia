@@ -101,6 +101,33 @@ export function buildTermIndex({ local = [], localReading = null, folderReadings
 const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 
 /**
+ * Hover priority when several highlights cover the same word: a highlight
+ * linked to a vocabulary card outranks the reader's own highlights, which
+ * outrank auto/background-study highlights — so a vocab definition is never
+ * buried under other marks on the same word. Returns the winning annotation,
+ * or null when there is nothing to choose from.
+ */
+export function pickHoverWinner(annotations, cards = [], terms = []) {
+  let winner = null;
+  let best = Infinity;
+  for (const annotation of annotations) {
+    if (!annotation) continue;
+    const card = cards.find((item) => item.annotationId === annotation.id);
+    const rank =
+      card && terms.some((term) => term.cardId === card.id)
+        ? 0 // blue: a newly defined vocab word
+        : (annotation.tags ?? []).includes('auto')
+          ? 2 // auto/background study
+          : 1; // the reader's own highlight
+    if (rank < best) {
+      best = rank;
+      winner = annotation;
+    }
+  }
+  return winner;
+}
+
+/**
  * Which definition a blue (stored) highlight should show on hover, if any.
  *
  * The card created from the highlight wins — it is the word's own

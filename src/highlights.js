@@ -31,7 +31,10 @@ import { el } from './util.js';
  * @param opts.onSelect     (annotationId, {x, y, node}) — a highlight was clicked
  * @param opts.onTermHover  (occurrence | null, node) — pointer entered / left a term marker
  * @param opts.onTermClick  (occurrence, node)
- * @param opts.onHighlightHover (annotationId | null, node) — pointer entered / left a stored highlight
+ * @param opts.onHighlightHover (highlights | null, node) — pointer entered / left
+ *                             stored highlight(s); `highlights` is every highlight
+ *                             under the cursor as [{id, node}], topmost first,
+ *                             so the caller can rank overlapping marks
  * @param opts.terms        () => term index (see terms.js); omit for no markers
  */
 export function createHighlighter(
@@ -105,16 +108,46 @@ export function createHighlighter(
     return null;
   }
 
+  /**
+   * Every mark under the cursor, not just the topmost: several highlights
+   * can cover the same word (a vocab highlight, the reader's own mark, a
+   * study highlight), and hover ranks them instead of taking whatever
+   * painted last. A term marker outranks all highlights.
+   */
+  function hitsAt(x, y) {
+    let stack;
+    try {
+      stack = document.elementsFromPoint(x, y);
+    } catch {
+      return { term: null, highlights: [] };
+    }
+    let term = null;
+    const highlights = [];
+    const seen = new Set();
+    for (const node of stack) {
+      if (node.classList?.contains('term') && !term) {
+        const occurrence = occurrencesByNode.get(node);
+        if (occurrence) term = { occurrence, node };
+      } else if (node.classList?.contains('hl') && node.dataset.id && !seen.has(node.dataset.id)) {
+        seen.add(node.dataset.id);
+        highlights.push({ id: node.dataset.id, node });
+      }
+    }
+    return { term, highlights };
+  }
+
   function bind(scrollEl) {
     unbind?.();
-    let hover = null; // { kind, id | node }
+    let hover = null; // { kind: 'term', node, occurrence } | { kind: 'hl', highlights: [{id, node}], node }
     let frame = null;
     let pressed = null; // { x, y }
 
     const leave = () => {
       if (!hover) return;
       if (hover.kind === 'hl') {
-        for (const node of scrollEl.querySelectorAll(`.hl[data-id="${hover.id}"]`)) node.classList.remove('is-hover');
+        for (const { id } of hover.highlights) {
+          for (const node of scrollEl.querySelectorAll(`.hl[data-id="${id}"]`)) node.classList.remove('is-hover');
+        }
         onHighlightHover?.(null, hover.node);
       } else {
         onTermHover?.(null, hover.node);
@@ -123,19 +156,32 @@ export function createHighlighter(
       hover = null;
     };
 
+    const sameHighlights = (a, b) =>
+      a.length === b.length && a.every((hit) => b.some((other) => other.id === hit.id));
+
     const update = (x, y) => {
-      const hit = hitAt(x, y);
+      const hits = hitsAt(x, y);
+      const next = hits.term
+        ? { kind: 'term', node: hits.term.node, occurrence: hits.term.occurrence }
+        : hits.highlights.length > 0
+          ? { kind: 'hl', highlights: hits.highlights, node: hits.highlights[0].node }
+          : null;
       const same =
-        hit && hover && hit.kind === hover.kind && (hit.kind === 'hl' ? hit.id === hover.id : hit.node === hover.node);
+        next !== null &&
+        hover !== null &&
+        next.kind === hover.kind &&
+        (next.kind === 'term' ? next.node === hover.node : sameHighlights(next.highlights, hover.highlights));
       if (same) return;
       leave();
-      if (!hit) return;
-      hover = hit.kind === 'hl' ? { kind: 'hl', id: hit.id, node: hit.node } : { kind: 'term', node: hit.node };
+      if (!next) return;
+      hover = next;
       scrollEl.classList.add('is-over-mark');
-      if (hit.kind === 'hl') {
-        setHover(hit.node.parentElement, hit.id, true);
-        onHighlightHover?.(hit.id, hit.node);
-      } else onTermHover?.(hit.occurrence, hit.node);
+      if (next.kind === 'hl') {
+        for (const { id, node } of next.highlights) setHover(node.parentElement, id, true);
+        onHighlightHover?.(next.highlights, next.node);
+      } else {
+        onTermHover?.(next.occurrence, next.node);
+      }
     };
 
     const onMove = (event) => {

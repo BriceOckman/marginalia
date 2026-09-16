@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { findAllPhrases } from '../src/anchor/text.js';
-import { buildTermIndex, termOccurrences, isMarkableTerm, termKey, highlightTerm } from '../src/terms.js';
+import { buildTermIndex, termOccurrences, isMarkableTerm, termKey, highlightTerm, pickHoverWinner } from '../src/terms.js';
 import { filterCards, markSegments, tokenize } from '../src/cardsearch.js';
 
 /* ---------------- findAllPhrases ---------------- */
@@ -98,6 +98,41 @@ test('highlightTerm shows nothing for fact cards, passages and unknown words', (
   assert.equal(highlightTerm({ id: 'a9', selector: { exact: 'calorimetry' } }, hoverCards, hoverTerms), null);
   assert.equal(highlightTerm(null, hoverCards, hoverTerms), null);
   assert.equal(highlightTerm({ id: 'a9', selector: {} }, hoverCards, hoverTerms), null);
+});
+
+/* ---------------- hover priority ---------------- */
+
+const rankCards = [
+  { id: 'c1', front: 'Entropy', back: 'A measure of disorder.', annotationId: 'a1' },
+  // A fact card linked to a study highlight: never a term, so never wins on vocab.
+  { id: 'c2', front: 'What is entropy?', back: 'A measure of disorder.', annotationId: 'a3' },
+];
+const rankTerms = buildTermIndex({ local: rankCards, localReading: { id: 'r1' } });
+const rankVocab = { id: 'a1', selector: { exact: 'Entropy' }, tags: ['vocab', 'auto'] };
+const rankMine = { id: 'a2', selector: { exact: 'Entropy' }, tags: [] };
+const rankStudy = { id: 'a3', selector: { exact: 'Entropy' }, tags: ['fact', 'auto'] };
+
+test('pickHoverWinner puts the vocab-linked highlight first whatever painted last', () => {
+  assert.equal(pickHoverWinner([rankStudy, rankMine, rankVocab], rankCards, rankTerms), rankVocab);
+  assert.equal(pickHoverWinner([rankVocab, rankStudy, rankMine], rankCards, rankTerms), rankVocab);
+  assert.equal(pickHoverWinner([rankMine, rankVocab, rankStudy], rankCards, rankTerms), rankVocab);
+});
+
+test('pickHoverWinner prefers the reader highlight over a study one', () => {
+  assert.equal(pickHoverWinner([rankStudy, rankMine], rankCards, rankTerms), rankMine);
+  assert.equal(pickHoverWinner([rankStudy], rankCards, rankTerms), rankStudy);
+});
+
+test('pickHoverWinner tolerates missing tags and empty sets', () => {
+  const legacy = { id: 'a9', selector: { exact: 'Entropy' } }; // an old highlight without tags: the reader's
+  assert.equal(pickHoverWinner([rankStudy, legacy], rankCards, rankTerms), legacy);
+  assert.equal(pickHoverWinner([], rankCards, rankTerms), null);
+  assert.equal(pickHoverWinner([null, undefined], rankCards, rankTerms), null);
+});
+
+test('the hover winner resolves to the vocab definition', () => {
+  const winner = pickHoverWinner([rankStudy, rankMine, rankVocab], rankCards, rankTerms);
+  assert.equal(highlightTerm(winner, rankCards, rankTerms)?.back, 'A measure of disorder.');
 });
 
 /* ---------------- occurrences ---------------- */

@@ -26,7 +26,7 @@ import {
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
 import { createHighlighter } from './highlights.js';
-import { buildTermIndex, highlightTerm } from './terms.js';
+import { buildTermIndex, highlightTerm, pickHoverWinner } from './terms.js';
 import { applyDraftedBack } from './carddraft.js';
 import { createDuplicateIndex } from './dedupe.js';
 import {
@@ -1508,14 +1508,34 @@ function onTermHover(occurrence, node) {
   else hideTermTip();
 }
 
-/** Blue highlights show the same definition tooltip as the green markers. */
-function onHighlightHover(id, node) {
-  if (!id) {
+/**
+ * Several highlights can cover one word — a vocab highlight, the reader's
+ * own mark, a study highlight. The vocab definition takes prominence:
+ * green markers first, then blue newly-defined words, then the reader's
+ * highlights, then auto/background-study marks last.
+ */
+function onHighlightHover(highlights, node) {
+  if (!highlights?.length) {
     hideTermTip();
     return;
   }
-  const term = highlightTerm(getAnnotation(id), state.sidecar?.flashcards ?? [], app.terms ?? []);
-  if (term) showTermTip({ term }, node);
+  const cards = state.sidecar?.flashcards ?? [];
+  const terms = app.terms ?? [];
+  const pairs = highlights
+    .map((hit) => ({ hit, annotation: getAnnotation(hit.id) }))
+    .filter((pair) => pair.annotation);
+  if (pairs.length === 0) {
+    hideTermTip();
+    return;
+  }
+  const winner = pickHoverWinner(
+    pairs.map((pair) => pair.annotation),
+    cards,
+    terms
+  );
+  const anchor = pairs.find((pair) => pair.annotation === winner)?.hit.node ?? node;
+  const term = winner ? highlightTerm(winner, cards, terms) : null;
+  if (term) showTermTip({ term }, anchor);
   else hideTermTip();
 }
 
