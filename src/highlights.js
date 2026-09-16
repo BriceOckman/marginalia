@@ -31,6 +31,7 @@ import { el } from './util.js';
  * @param opts.onSelect     (annotationId, {x, y, node}) — a highlight was clicked
  * @param opts.onTermHover  (occurrence | null, node) — pointer entered / left a term marker
  * @param opts.onTermClick  (occurrence, node)
+ * @param opts.onHighlightHover (annotationId | null, node) — pointer entered / left a stored highlight
  * @param opts.terms        () => term index (see terms.js); omit for no markers
  */
 export function createHighlighter(
@@ -39,6 +40,7 @@ export function createHighlighter(
     onSelect,
     onTermHover,
     onTermClick,
+    onHighlightHover,
     terms,
     // Injectable so a test can simulate the case this is built to survive:
     // an animation frame that is requested and never delivered.
@@ -113,6 +115,7 @@ export function createHighlighter(
       if (!hover) return;
       if (hover.kind === 'hl') {
         for (const node of scrollEl.querySelectorAll(`.hl[data-id="${hover.id}"]`)) node.classList.remove('is-hover');
+        onHighlightHover?.(null, hover.node);
       } else {
         onTermHover?.(null, hover.node);
       }
@@ -127,10 +130,12 @@ export function createHighlighter(
       if (same) return;
       leave();
       if (!hit) return;
-      hover = hit.kind === 'hl' ? { kind: 'hl', id: hit.id } : { kind: 'term', node: hit.node };
+      hover = hit.kind === 'hl' ? { kind: 'hl', id: hit.id, node: hit.node } : { kind: 'term', node: hit.node };
       scrollEl.classList.add('is-over-mark');
-      if (hit.kind === 'hl') setHover(hit.node.parentElement, hit.id, true);
-      else onTermHover?.(hit.occurrence, hit.node);
+      if (hit.kind === 'hl') {
+        setHover(hit.node.parentElement, hit.id, true);
+        onHighlightHover?.(hit.id, hit.node);
+      } else onTermHover?.(hit.occurrence, hit.node);
     };
 
     const onMove = (event) => {

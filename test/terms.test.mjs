@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { findAllPhrases } from '../src/anchor/text.js';
-import { buildTermIndex, termOccurrences, isMarkableTerm, termKey } from '../src/terms.js';
+import { buildTermIndex, termOccurrences, isMarkableTerm, termKey, highlightTerm } from '../src/terms.js';
 import { filterCards, markSegments, tokenize } from '../src/cardsearch.js';
 
 /* ---------------- findAllPhrases ---------------- */
@@ -69,6 +69,35 @@ test('buildTermIndex merges local and folder cards, local first, longest term fi
 test('buildTermIndex with nothing known is empty', () => {
   assert.deepEqual(buildTermIndex({}), []);
   assert.deepEqual(buildTermIndex({ local: [{ id: 'c', front: '', back: '' }] }), []);
+});
+
+/* ---------------- highlight hover ---------------- */
+
+const hoverCards = [
+  { id: 'c1', front: 'Entropy', back: 'A measure of disorder.', annotationId: 'a1' },
+  { id: 'c2', front: 'What is entropy?', back: 'A measure of disorder.', annotationId: 'a2' },
+  { id: 'c3', front: 'Enthalpy', back: 'Heat content.', annotationId: null },
+];
+const hoverTerms = buildTermIndex({ local: hoverCards, localReading: { id: 'r1', name: 'This reading' } });
+
+test('highlightTerm prefers the card linked to the highlight', () => {
+  const term = highlightTerm({ id: 'a1', selector: { exact: 'Entropy' } }, hoverCards, hoverTerms);
+  assert.equal(term?.cardId, 'c1');
+  assert.equal(term?.back, 'A measure of disorder.');
+});
+
+test('highlightTerm falls back to the highlight text matching a known term', () => {
+  // A word highlighted by hand that already has an (unlinked) card.
+  const term = highlightTerm({ id: 'a9', selector: { exact: 'enthalpy' } }, hoverCards, hoverTerms);
+  assert.equal(term?.cardId, 'c3');
+});
+
+test('highlightTerm shows nothing for fact cards, passages and unknown words', () => {
+  // c2 is a question card: never in the term index, so no tooltip.
+  assert.equal(highlightTerm({ id: 'a2', selector: { exact: 'What is entropy?' } }, hoverCards, hoverTerms), null);
+  assert.equal(highlightTerm({ id: 'a9', selector: { exact: 'calorimetry' } }, hoverCards, hoverTerms), null);
+  assert.equal(highlightTerm(null, hoverCards, hoverTerms), null);
+  assert.equal(highlightTerm({ id: 'a9', selector: {} }, hoverCards, hoverTerms), null);
 });
 
 /* ---------------- occurrences ---------------- */

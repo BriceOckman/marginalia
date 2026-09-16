@@ -26,7 +26,7 @@ import {
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
 import { createHighlighter } from './highlights.js';
-import { buildTermIndex } from './terms.js';
+import { buildTermIndex, highlightTerm } from './terms.js';
 import { applyDraftedBack } from './carddraft.js';
 import { createDuplicateIndex } from './dedupe.js';
 import {
@@ -1022,6 +1022,7 @@ async function openEntry(libraryId) {
       onSelect: onHighlightClick,
       onTermHover: onTermHover,
       onTermClick: onTermClick,
+      onHighlightHover: onHighlightHover,
       terms: () => app.terms,
     });
     app.highlighter.observe(dom.scroll);
@@ -1504,6 +1505,17 @@ async function loadFolderCards(libraryId) {
 
 function onTermHover(occurrence, node) {
   if (occurrence) showTermTip(occurrence, node);
+  else hideTermTip();
+}
+
+/** Blue highlights show the same definition tooltip as the green markers. */
+function onHighlightHover(id, node) {
+  if (!id) {
+    hideTermTip();
+    return;
+  }
+  const term = highlightTerm(getAnnotation(id), state.sidecar?.flashcards ?? [], app.terms ?? []);
+  if (term) showTermTip({ term }, node);
   else hideTermTip();
 }
 

@@ -101,6 +101,29 @@ export function buildTermIndex({ local = [], localReading = null, folderReadings
 const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 
 /**
+ * Which definition a blue (stored) highlight should show on hover, if any.
+ *
+ * The card created from the highlight wins — it is the word's own
+ * definition. Otherwise the highlight's text may itself match a known term
+ * (e.g. a word highlighted by hand that already has a card from elsewhere).
+ * Fact cards and passages never enter the term index, so hovering those
+ * highlights shows nothing.
+ *
+ * @param annotation  the stored highlight, or null/undefined
+ * @param cards       the reading's flashcards
+ * @param terms       from buildTermIndex
+ * @returns the term for showTermTip, or null
+ */
+export function highlightTerm(annotation, cards = [], terms = []) {
+  if (!annotation) return null;
+  const linked = cards.find((card) => card.annotationId === annotation.id);
+  if (linked) return terms.find((term) => term.cardId === linked.id) ?? null;
+  const key = termKey(annotation.selector?.exact ?? '');
+  if (!key) return null;
+  return terms.find((term) => term.key === key) ?? null;
+}
+
+/**
  * Where the known terms appear in a scope's text, skipping anything already
  * covered by a highlight (the blue first-occurrence highlight stays blue) and
  * never letting two markers overlap.
