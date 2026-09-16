@@ -1,5 +1,4 @@
 import { el, openModal, toast } from '../util.js';
-import { CARD_CHOICES, labelForCards, resolveCards } from '../cardcount.js';
 
 // Seed list shown before (or if) the live catalogue loads. Free models first —
 // these are OpenRouter's ":free" variants (openrouter.ai/collections/free-models).
@@ -108,17 +107,6 @@ export function openSettings(settings, onSaved) {
     studyCheckbox.checked = Boolean(settings.autoStudy);
 
     const studyCapInput = el('input', { type: 'text', value: String(settings.autoStudyMaxPages ?? 60) });
-    const cardCapInput = el('select');
-    for (const count of CARD_CHOICES) {
-      cardCapInput.append(
-        el('option', {
-          value: String(count),
-          text: labelForCards(count),
-          selected: count === resolveCards({ fallback: settings.autoStudyMaxCards }),
-        })
-      );
-    }
-
     const contextInput = el('input', { type: 'text', value: String(settings.maxContextChars) });
 
     const thinkingSelect = el('select');
@@ -140,7 +128,6 @@ export function openSettings(settings, onSaved) {
         autoOverview: autoCheckbox.checked,
         autoStudy: studyCheckbox.checked,
         autoStudyMaxPages: Math.max(1, Number(studyCapInput.value) || 60),
-        autoStudyMaxCards: resolveCards({ fallback: cardCapInput.value }),
         maxContextChars: Math.max(4000, Number(contextInput.value) || 120000),
         reasoningEffort: thinkingSelect.value,
       };
@@ -231,7 +218,7 @@ export function openSettings(settings, onSaved) {
             el('div', {
               class: 'hint',
               text:
-                'Each page (or section) is sent to the model once. Vocabulary — people, events, documents and key terms — is highlighted blue and becomes a card with the name on the front; key facts are highlighted yellow and become question-and-answer cards, one fact per card, linked to the sentence they came from. Opening a document queues every unstudied page, with the page you are reading first.',
+                'Each page (or section) is sent to the model once, and its vocabulary — people, events, documents and key terms — is highlighted green where it appears and becomes a card with the name on the front. Opening a document queues every unstudied page, with the page you are reading first.',
             })
           )
         ),
@@ -243,16 +230,6 @@ export function openSettings(settings, onSaved) {
           el('div', {
             class: 'hint',
             text: 'One request per page, so this is the ceiling on what opening a long book will spend. “Study the rest” picks up where it left off.',
-          })
-        ),
-        el(
-          'div',
-          { style: 'margin-top:10px;' },
-          el('label', { text: 'Question cards per page, at most' }),
-          cardCapInput,
-          el('div', {
-            class: 'hint',
-            text: 'The default for every reading. Cards ask why and how, on what a page most wants you to understand; the vocabulary (people, events, documents, terms) carries the rest and has no cap. Any single reading can override this from its Notes tab. “No cards” still highlights the key claims.',
           })
         )
       ),

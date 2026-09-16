@@ -6,9 +6,7 @@ import { normalizeFront, contentTokens, anchorTokens } from '../src/textkey.js';
 import {
   isPublishingNoise,
   isOffSubject,
-  isNoiseQuote,
   filterVocabulary,
-  filterFacts,
 } from '../electron/lib/relevance.js';
 
 /* ---------------- keys and tokens ---------------- */
@@ -173,20 +171,6 @@ test('filterVocabulary keeps the reading and reports what it dropped and why', (
     { term: 'Sage', reason: 'publishing' },
     { term: 'The Big Short', reason: 'off-subject' },
   ]);
-});
-
-test('a copyright line is not a key fact', () => {
-  assert.ok(isNoiseQuote('Copyright © 2019 by SAGE Publications, Inc. All rights reserved.'));
-  assert.ok(isNoiseQuote('Printed in the United States of America.'));
-  assert.ok(!isNoiseQuote('Turnout among voters under 30 rose by nine points in 2018.'));
-
-  const { kept, dropped } = filterFacts([
-    { quote: 'All rights reserved. No part of this book may be reproduced.', cards: [] },
-    { quote: 'Turnout among voters under 30 rose by nine points in 2018.', cards: [{ front: 'x', back: 'y' }] },
-  ]);
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0].cards.length, 1, 'a kept fact keeps its cards');
-  assert.equal(dropped.length, 1);
 });
 
 test('cardSignature exposes the three things the index compares on', () => {

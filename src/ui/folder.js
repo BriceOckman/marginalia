@@ -165,7 +165,6 @@ function renderHighlights(host, app, view) {
   for (const [key, label] of [
     ['all', 'All'],
     ['vocab', 'Vocabulary'],
-    ['fact', 'Key facts'],
     ['mine', 'My own'],
   ]) {
     chips.append(
@@ -215,7 +214,7 @@ function renderHighlights(host, app, view) {
             'div',
             { class: 'anno-meta' },
             ...(annotation.tags ?? [])
-              .filter((tag) => tag === 'vocab' || tag === 'fact')
+              .filter((tag) => tag === 'vocab')
               .map((tag) => el('span', { class: `tag ${tag}`, text: tag })),
             annotation.pageLabel ? el('span', { text: annotation.pageLabel }) : null,
             el('div', { style: 'flex:1' }),

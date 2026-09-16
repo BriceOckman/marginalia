@@ -11,21 +11,21 @@ const TEXT =
   'challenge. The literature [2-6] is full of such characterization definitions.';
 
 test('model JSON is accepted bare, fenced, or wrapped in prose', () => {
-  const bare = parseStudyJson('{"vocabulary":[{"term":"a","definition":"b"}],"facts":[]}');
+  const bare = parseStudyJson('{"vocabulary":[{"term":"a","definition":"b"}]}');
   assert.equal(bare.vocabulary[0].term, 'a');
 
-  const fenced = parseStudyJson('Here you go:\n```json\n{"vocabulary":[],"facts":[{"quote":"x y z"}]}\n```');
-  assert.equal(fenced.facts[0].quote, 'x y z');
+  const fenced = parseStudyJson('Here you go:\n```json\n{"vocabulary":[{"term":"x","definition":"y"}]}\n```');
+  assert.equal(fenced.vocabulary[0].term, 'x');
 
-  const prose = parseStudyJson('Sure! {"vocabulary":[],"facts":[]} Hope that helps.');
-  assert.deepEqual(prose, { subject: '', vocabulary: [], facts: [] });
+  const prose = parseStudyJson('Sure! {"vocabulary":[]} Hope that helps.');
+  assert.deepEqual(prose, { subject: '', vocabulary: [] });
 
   assert.throws(() => parseStudyJson('I cannot do that.'), /valid JSON/);
 });
 
 test('missing arrays default to empty rather than crashing', () => {
-  assert.deepEqual(parseStudyJson('{"vocabulary": null}'), { subject: '', vocabulary: [], facts: [] });
-  assert.equal(parseStudyJson('{"subject":"  American politics  ","facts":[]}').subject, 'American politics');
+  assert.deepEqual(parseStudyJson('{"vocabulary": null}'), { subject: '', vocabulary: [] });
+  assert.equal(parseStudyJson('{"subject":"  American politics  "}').subject, 'American politics');
 });
 
 test('findPhrase: exact match wins', () => {
@@ -72,7 +72,7 @@ test('selectors built from text resolve exactly against the same text', () => {
 test('a reasoning model\'s <think> block is stripped before parsing', () => {
   const reply =
     '<think>The user wants vocabulary. Let me scan the page... "anarchy" appears.</think>\n' +
-    '{"vocabulary":[{"term":"anarchy","definition":"Lawlessness."}],"facts":[]}';
+    '{"vocabulary":[{"term":"anarchy","definition":"Lawlessness."}]}';
   const parsed = parseStudyJson(reply);
   assert.equal(parsed.vocabulary[0].term, 'anarchy');
 });
@@ -85,7 +85,7 @@ test('an unclosed thinking tag does not swallow the whole reply', () => {
 test('braces inside a thinking block do not get mistaken for the answer', () => {
   const reply =
     '<thinking>Maybe {"vocabulary":[{"term":"WRONG","definition":"from the scratchpad"}]}</thinking>' +
-    '{"vocabulary":[{"term":"right","definition":"the real answer"}],"facts":[]}';
+    '{"vocabulary":[{"term":"right","definition":"the real answer"}]}';
   assert.equal(parseStudyJson(reply).vocabulary[0].term, 'right');
 });
 
@@ -98,12 +98,11 @@ test('a reply truncated by the output limit keeps its complete entries', () => {
   assert.equal(parsed.repaired, true);
   assert.equal(parsed.vocabulary.length, 2, 'the two finished terms survive');
   assert.equal(parsed.vocabulary[1].term, 'anarchy');
-  assert.deepEqual(parsed.facts, []);
 });
 
 test('truncation repair closes nested structures', () => {
-  const repaired = repairTruncatedJson('{"facts":[{"quote":"a"},{"quote":"b"}');
-  assert.deepEqual(JSON.parse(repaired), { facts: [{ quote: 'a' }, { quote: 'b' }] });
+  const repaired = repairTruncatedJson('{"vocabulary":[{"term":"a"},{"term":"b"}');
+  assert.deepEqual(JSON.parse(repaired), { vocabulary: [{ term: 'a' }, { term: 'b' }] });
   assert.equal(repairTruncatedJson('not json'), null);
 });
 

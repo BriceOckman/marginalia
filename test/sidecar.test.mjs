@@ -113,3 +113,60 @@ test('concurrent saves queue instead of clobbering each other mid-write', async 
   const final = readSidecar(doc);
   assert.equal(final.flashcards.length, 12, 'the last write wins, whole');
 });
+
+/* ------------------------------------------------------------------ */
+/* The fact sweep: auto-study no longer highlights claims              */
+/* ------------------------------------------------------------------ */
+
+test("a reading studied under the old behaviour loses its fact highlights and their cards", async () => {
+  const doc = path.join(tmp, 'studied-before.pdf');
+  fs.writeFileSync(doc, 'pretend pdf');
+  await writeSidecar(doc, {
+    ...emptySidecar(doc),
+    annotations: [
+      { id: 'a1', tags: ['vocab', 'term', 'auto'], selector: { exact: 'Leviathan' }, note: 'Hobbes, 1651.' },
+      { id: 'a2', tags: ['fact', 'auto'], selector: { exact: 'A claim the model liked.' } },
+      { id: 'a3', tags: [], selector: { exact: 'A passage I highlighted myself.' } },
+    ],
+    flashcards: [
+      { id: 'c1', tags: ['vocab', 'auto'], annotationId: 'a1', front: 'Leviathan', back: 'Hobbes, 1651.' },
+      { id: 'c2', tags: ['fact', 'auto'], annotationId: 'a2', front: 'Why did…?', back: 'Because…' },
+      { id: 'c3', tags: [], annotationId: 'a3', front: 'My own card', back: 'My own answer' },
+      { id: 'c4', tags: [], front: 'A card I wrote with no highlight', back: 'still mine' },
+    ],
+    studyOptions: { cardsPerPage: 7 },
+  });
+
+  const swept = readSidecar(doc);
+  assert.deepEqual(swept.annotations.map((item) => item.id), ['a1', 'a3'], 'only the fact highlight goes');
+  assert.deepEqual(
+    swept.flashcards.map((card) => card.id),
+    ['c1', 'c3', 'c4'],
+    "the fact's card goes with it; vocabulary and the reader's own cards stay"
+  );
+  assert.equal(swept.studyOptions.cardsPerPage, undefined, 'the per-reading card cap went with the feature');
+});
+
+test('a card orphaned by the sweep goes even if it was not tagged', async () => {
+  const doc = path.join(tmp, 'orphans.pdf');
+  fs.writeFileSync(doc, 'pretend pdf');
+  await writeSidecar(doc, {
+    ...emptySidecar(doc),
+    annotations: [{ id: 'f1', tags: ['fact', 'auto'], selector: { exact: 'A claim.' } }],
+    flashcards: [{ id: 'k1', tags: ['auto'], annotationId: 'f1', front: 'Why?', back: 'Because.' }],
+  });
+
+  const swept = readSidecar(doc);
+  assert.deepEqual(swept.annotations, []);
+  assert.deepEqual(swept.flashcards, [], 'a card pointing at a swept highlight has lost its source');
+});
+
+test('a reading with nothing from the old behaviour is untouched by the sweep', async () => {
+  const doc = path.join(tmp, 'clean.pdf');
+  fs.writeFileSync(doc, 'pretend pdf');
+  const annotations = [{ id: 'v1', tags: ['vocab', 'person', 'auto'], selector: { exact: 'King John' } }];
+  await writeSidecar(doc, { ...emptySidecar(doc), annotations });
+
+  const read = readSidecar(doc);
+  assert.deepEqual(read.annotations.map((item) => item.id), ['v1']);
+});

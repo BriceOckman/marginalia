@@ -43,7 +43,7 @@ export function termKey(front) {
 
 /** Is this card front a term worth marking, rather than a highlighted passage? */
 export function isMarkableTerm(front) {
-  // A question is a fact card's front, not a term to look for in the text.
+  // A question is a card's front, not a term to look for in the text.
   if (/\?\s*$/.test(String(front ?? ''))) return false;
   const term = normalizeTerm(front);
   if (term.length < MIN_TERM_LENGTH || term.length > MAX_TERM_LENGTH) return false;

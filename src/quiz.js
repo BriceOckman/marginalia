@@ -13,7 +13,6 @@ import { shuffle } from './util.js';
 
 function kindOf(annotation) {
   if (annotation.tags?.includes('vocab')) return 'vocabulary';
-  if (annotation.tags?.includes('fact')) return 'key fact';
   return annotation.note ? 'your note' : 'your highlight';
 }
 

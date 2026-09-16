@@ -132,8 +132,8 @@ previewed read-only under the same margin labels, with a link through to the rea
 ### Known terms
 
 Once a word has a flashcard, every later mention of it is **underlined in green**, and hovering
-the underline shows the card — front, back, and which reading it came from. Auto-study makes the
-first mention blue and writes the card; from then on the word is explained wherever it recurs,
+the underline shows the card — front, back, and which reading it came from. Auto-study highlights
+the first mention green and writes the card; from then on the word is explained wherever it recurs,
 including in the *next* reading: a term counts as known if it has a card in the open document or
 in **any reading that shares a folder with it**. A term defined in this reading gets a solid
 underline; one defined elsewhere in the folder gets a dotted underline, and clicking a solid one
@@ -141,9 +141,8 @@ jumps to its card.
 
 These markers are an **overlay, never stored**. They are recomputed from the flashcards every
 time a page paints, so deleting a card removes its underlines, nothing shows up in Notes, and
-nothing feeds a quiz. The underline is deliberately not the green *fill*, which stays yours for
-manual highlights (key `3`). A mention that is already inside a highlight is left alone — the blue
-first occurrence stays blue.
+nothing feeds a quiz. A mention that is already inside a highlight is left alone — the
+green first occurrence stays as it is.
 
 Only fronts that look like terms are searched for: at most six words and sixty characters, so a
 card made from a highlighted sentence doesn't try to find itself again. A handful of function
@@ -155,20 +154,25 @@ case-insensitive: *load* never underlines *Workload*.
 
 With **Auto-study pages as you read** on (Settings, default on), every page — or every heading
 section of an HTML/DOCX document — is sent to the model once as it comes into view. The model
-returns the vocabulary worth learning and the facts worth remembering, as verbatim spans, and
-the app anchors them with the same engine used for manual highlights:
+returns the **vocabulary** worth learning, as verbatim spans, and the app anchors each one with
+the same engine used for manual highlights: the term is **highlighted green** at its first
+occurrence with the definition attached as the highlight's note, and a flashcard is created with
+the name on the front and the definition on the back. From then on every later mention of that
+word is underlined wherever it recurs (see *Known terms*). Vocabulary is not only technical terms
+— see *What counts as vocabulary* below.
 
-- **Vocabulary → blue.** Highlighted at its first occurrence, with the definition attached as the
-  highlight's note, and a flashcard created: the name on the front, the definition on the back.
-  Vocabulary is not only technical terms — see *What counts as vocabulary* below.
-- **Key claims → yellow, plus question cards.** The verbatim sentence or clause is highlighted,
-  and the question cards it supports are created — a *why* or *how* question on the front, a
-  compact explanation on the back — each linked to that sentence, so **Show in text** on the card
-  jumps to where it came from. A claim whose sentence isn't actually in the text is dropped
-  together with its cards. **At most three question cards per page** by default — the model is
-  told to spend them on the three things a student most needs to *understand* and leave the
-  other claims as highlights only. The vocabulary carries the bulk of a page. **You choose the
-  number** — see *Choosing how many question cards* below. See also *The question cards*.
+That is the whole of it. Auto-study used to do a second thing: pull out each page's key claims,
+highlight the sentences they rested on in yellow, and write *why*/*how* question cards about them.
+It is gone. Two colors of machine markup left a page harder to read than the reading, and the
+question cards were about understanding — the part worth writing yourself, in the notes sheet,
+where a passage can be quoted under the page it came from. What a machine is genuinely better at
+than a tired reader at midnight is never missing a name, and that is what it now does.
+
+A reading studied under the old behaviour is **swept clean the first time it is opened**: the
+yellow fact highlights go, and the question cards that hung off them go with them, since a card
+whose sentence is no longer marked has lost the thing that explained where it came from.
+Vocabulary is untouched, and so is everything you made yourself — your own highlights, your own
+notes, your own cards.
 
 #### Background study
 
@@ -187,8 +191,8 @@ survive quitting the app and resume on the next launch.
 
 Auto-study runs page by page, and each page is studied with no memory of the last, so the same
 subject comes back wearing a different hat: **Super PAC** on page 4 and **Super PACs** on page 9;
-four differently-worded questions all resting on *"Asian Americans are projected to be the largest
-immigrant group by 2055"*. Each is defensible on its own page and useless in the deck.
+a term already carded two pages ago coming back under a slightly different wording. Each is
+defensible on its own page and useless in the deck.
 
 Before anything is written, the candidate is checked against everything the reading already
 covers. The check is **cheap by construction** — no embeddings, no second model call, nothing that
@@ -206,12 +210,8 @@ scales with the size of the deck:
    cards score 0.7–0.9 against each other; *"why did Cleveland lose in 1888"* and *"what does the
    Cleveland–Trump parallel suggest"* score well below, and both are kept.
 
-Like is only ever compared with like — a question card against cards and terms, a highlighted
-claim against other claims. A card is nearly always *contained in* the sentence it was written
-from, so mixing the two would make every card a duplicate of its own highlight.
-
 Cheapest of all, the request for each page carries a short list of what earlier pages already
-covered, so the model spends its few cards on something new instead of proposing repeats for the
+covered, so the model spends the page on something new instead of proposing repeats for the
 app to throw away. Whatever still slips through is counted in the page's ledger and in the
 run's toast (*"3 already covered"*). Creating a card by hand from a highlight is checked too: if
 the deck already has that term, the existing card is opened instead of a second one being made.
@@ -230,7 +230,7 @@ illustrate a point, unless the passage actually analyses it.
 Underneath that sits a net of pure string checks in `electron/lib/relevance.js`, applied to the
 reply: a list of imprints and front-matter headings (*Sage*, *Routledge*, *Oxford University
 Press*, *University of … Press*, *ISBN*, *Acknowledgments*, *Further reading*), a definition that
-describes its item as the book's apparatus, a quote that is a copyright or permissions line, and —
+describes its item as the book's apparatus, and —
 when the stated subject is not a media one — an item whose own definition calls it a film, novel,
 TV series or album. Imprints match as whole names, so a think tank called *Sage Institute for
 Policy* survives, and with no subject stated nothing is dropped on the media rule.
@@ -274,76 +274,6 @@ all four kinds, and that an event's back leads with its date. **Vocabulary has n
 model is asked for as many items as the page needs — every person, event, document and term the
 student would be expected to recognize later, none mentioned merely in passing. (A sanity ceiling
 of sixty per page guards against a runaway reply.)
-
-#### Choosing how many question cards
-
-**Question cards per page** sits at the top of the **Notes** tab, above the study controls: a
-picker from **No cards** to **10 cards**. Changing it applies to **the open reading only** and is
-saved in that reading's sidecar, so turning a dense chapter up to eight doesn't change what the
-next document does. A **Use default** link appears whenever a reading is set apart from the
-default, and puts it back to following Settings.
-
-The number applies to pages studied **from that moment on**. So the way to get more cards out of a
-page you have already studied is to raise the picker and press **Retry auto-study** on that page
-(or **Study again** for the whole document) — the retry uses whatever the picker currently says.
-Pages already studied keep the cards they have; nothing you wrote is touched.
-
-The Settings field — now a picker too, **Question cards per page, at most** — is the default for
-every reading that hasn't chosen its own. **No cards** is a real choice at either level: key
-claims are still highlighted yellow and still feed the quiz, there are simply no question cards.
-
-#### The question cards
-
-The three question cards a page gets are for **understanding, not recall**. Names, dates and
-definitions are the vocabulary's job; the questions are spent on *why* and *how* — what caused
-something, how a mechanism works, what a decision led to, what an example demonstrates, how two
-things compare. The model is told to use judgment about the subject, and the prompt spells out
-what that means per field:
-
-| Subject | The questions worth asking |
-| --- | --- |
-| history | why an actor chose as they did, what a decision or event led to, what pattern or echo the author draws between periods, why a movement or idea took hold |
-| science and medicine | the mechanism, why a result follows from a cause, what an experiment or observation demonstrates, why a method has a condition attached |
-| philosophy, theory, argument | what the author claims and on what grounds, what a thought experiment is meant to show, what objection the argument answers |
-| law, policy, economics | what a rule is for, what it changed, why it produced a given outcome, who gained and who lost |
-| literature and the arts | why a character acts, what a device or scene accomplishes, how a work responds to its moment |
-
-The prompt puts it bluntly: *"Does history repeat itself?" is worthless; "How did Trump's 2024
-comeback repeat Grover Cleveland's?" is a card.* Two worked examples show the shape — a history
-passage on Cleveland's non-consecutive terms and a physiology passage on the ECG — and each one
-also lists the questions **not** worth a card and why ("In what year did Cleveland first win the
-presidency?" — a bare date; vocabulary covers it). For instance:
-
-> **How did Trump's 2024 victory repeat Grover Cleveland's path to the presidency?** — Both lost
-> re-election after one term (Cleveland in 1888, Trump in 2020) and won the office back four
-> years later — the only two non-consecutive presidencies.
->
-> **Why did Cleveland lose the 1888 election despite winning the popular vote?** — Harrison
-> carried the swing states of the day, New York and Indiana, and so won the Electoral College.
->
-> **Why must a patient lie fully relaxed for an ECG trace to be clear?** — The electrodes pick up
-> the depolarization of every contracting muscle, so any skeletal muscle activity would be
-> recorded on top of the heart's signal.
-
-Answers are a compact explanation — one to three sentences — rather than the single-fact answers
-of the classic Anki prompts. That is the one deliberate departure from those prompts, whose other
-principles the card prompt keeps: the **minimum information principle** (one idea per card — one
-cause, one mechanism, one comparison; an explanation with three parts becomes three cards),
-**optimized wording** (a specific question that names its subject and has one right answer, in
-direct language), and the **three-step method** (rewrite plainly, find the claims that carry
-understanding, write one question per claim). The prompt lives in
-`electron/lib/prompts/anki.js` as readable text.
-
-Auto-study adds one requirement of its own: every card cites the verbatim sentence it came from,
-so it can be anchored and linked. And the principles are **enforced, not just requested**: a card
-is dropped if its question is shaped for yes/no ("Does…", "Is…"), asks for bare recall ("In what
-year…", "How many…"), has only a pronoun for a subject ("Why does it float?"), or is a stub; or if
-its answer is a bare "yes"/"no", shorter than three words, longer than a paragraph, or restates
-the question. Questions are deduplicated across the page, and the three-card cap is applied in the
-order the model gave the facts, which it was asked to make most-important-first. All of that is in
-`studyjson.js` and unit-tested, with the worked examples as fixtures — each example question must
-pass the validator, and each "not worth a card" question that the validator can catch must fail
-it.
 
 ### Model thinking (why a bigger model can make things worse)
 
@@ -562,8 +492,7 @@ versions of this app) is carried into the library on import.
   "version": 1,
   "document": { "name": "Chapter 5.pdf", "contentHash": "…", "docType": "pdf" },
   "summary": { "overview": { … }, "sections": [ … ] },
-  "studyOptions": { "cardsPerPage": 5 },
-  "annotations": [ { "id": "hl_…", "scope": "page:3", "selector": { … }, "color": "yellow", "note": "…" } ],
+  "annotations": [ { "id": "hl_…", "scope": "page:3", "selector": { … }, "color": "green", "note": "…" } ],
   "flashcards": [ { "id": "fc_…", "front": "…", "back": "…", "annotationId": "hl_…" } ],
   "conversations": [ … ]
 }
@@ -618,15 +547,11 @@ The browser harness renders an actual PDF (and a rasterized, text-free copy of i
 anchors a phrase, paints the highlight, and asserts the painted rectangle overlaps the glyphs it
 belongs to — before and after a zoom change. It does the same for HTML, including that repeated
 text resolves to the correct occurrence and that injected `<script>` and `onerror` handlers do
-not execute. It also runs auto-study end to end against a canned model reply — checking the blue
-and yellow highlights land on the printed glyphs, that a term the model invented is dropped, that
-each fact's Q/A cards are created and linked to its yellow highlight while a fact whose sentence
-isn't in the text takes its cards with it, that the Highlights tab's card-count picker stores its
-choice on the reading, survives a re-render, changes what the next study request asks for, and
-falls back to the Settings default when cleared, that a term already in the deck is not
-highlighted or carded a second time while a genuinely new one still gets through, that a
-differently-worded card about a claim already covered is skipped, that a card is never treated as
-a duplicate of the sentence it came from, that the request carries the already-covered list, that
+not execute. It also runs auto-study end to end against a canned model reply — checking the green
+vocabulary highlights land on the printed glyphs, that a term the model invented is dropped, that
+auto-study marks nothing but vocabulary and writes nothing but vocabulary cards, that a term
+already in the deck is not highlighted or carded a second time while a genuinely new one still
+gets through, that the request carries the already-covered list, that
 the publisher and a film named in passing never reach the page, and
 that a quiz covers every annotated unit even when fewer questions were asked for, distributes
 extras to the note-richest units, interleaves across units, scores per unit, and reports a unit
@@ -751,9 +676,9 @@ electron/
     settings.js    settings, encrypted API key, recents, cache paths
     openrouter.js  transport: timeouts, retries, pacing, reasoning-budget recovery
     ai.js          prompts and settings glue over openrouter.js
-    studyjson.js   tolerant JSON extraction for the study pass; fact-card validation
+    studyjson.js   tolerant JSON extraction for the study pass
     relevance.js   dropping the publisher, the front matter and off-subject illustrations
-    prompts/anki.js  the flashcard prompt: principles, method, worked example
+    prompts/study.js the auto-study prompt: vocabulary only, with its rules
     prompts/vocab.js what counts as vocabulary (person, event, document, term), with examples
     quizjson.js    quiz parsing, answer validation, choice shuffling
     groupjson.js   tolerant parsing of overlap groups and merged cards
@@ -766,11 +691,10 @@ src/
   highlights.js    paints annotations and the term overlay; batches, caches and defers the work
   terms.js         which card fronts count as terms, and where they recur on a page
   cardsearch.js    keyword filter and match marking for card lists
-  cardcount.js     how many question cards a page gets: per-reading override over the default
-  textkey.js       normalising terms and claims into comparable keys and token sets
+  textkey.js       normalising terms into comparable keys and token sets
   dedupe.js        the cheap "have we covered this already?" index
   store.js         renderer state + debounced sidecar persistence
-  autostudy.js     per-page vocabulary + fact extraction, anchoring, dedupe, watchdogs
+  autostudy.js     per-page vocabulary extraction, anchoring, dedupe, watchdogs
   chunks.js        chunk planning for the map-reduce summary
   quiz.js          quiz generation from the Notes, one request per unit
   quizplan.js      per-unit question allocation (the coverage guarantee)

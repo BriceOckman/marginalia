@@ -111,7 +111,6 @@ const app = {
   render,
   focusAnnotation,
   focusCard,
-  toggleHighlightLayer,
   createCardFromAnnotation,
   newCard,
   cardSearch: '',
@@ -311,9 +310,7 @@ function onBackgroundEvent(event) {
     case 'job-done': {
       const { totals = {}, failed = 0 } = event;
       const bits = [];
-      if (totals.vocab) bits.push(`${totals.vocab} vocab`);
-      if (totals.facts) bits.push(`${totals.facts} facts`);
-      if (totals.cards) bits.push(`${totals.cards} cards`);
+      if (totals.vocab) bits.push(`${totals.vocab} term${totals.vocab === 1 ? '' : 's'}`);
       const what = bits.length ? bits.join(', ') : 'nothing new to study';
       toast(`Background study finished “${job.name}”: ${what}.${failed ? ` ${failed} page(s) failed.` : ''}`);
       break;
@@ -1179,8 +1176,6 @@ function pageStudyInfo(scope) {
     studied: Boolean(entry) && !entry.error,
     error: entry?.error ?? null,
     vocab: entry?.vocab ?? 0,
-    cards: entry?.cards ?? 0,
-    facts: entry?.facts ?? 0,
     busy,
     queued,
   };
@@ -1329,7 +1324,7 @@ function showViewerStatus(status) {
     refreshStudyChrome();
     const { totals, failed, stoppedBy, cancelled, deferred } = status;
     if (deferred > 0 && !cancelled) {
-      toast(`${deferred} page${deferred === 1 ? '' : 's'} are still waiting — use “Resume” in Notes.`, 'info', 6000);
+      toast(`${deferred} page${deferred === 1 ? '' : 's'} are still waiting — use “Resume” in Highlights.`, 'info', 6000);
     }
     if (stoppedBy) {
       toast(stoppedBy, 'error', 9000);
@@ -1339,7 +1334,7 @@ function showViewerStatus(status) {
     } else if (totals.units > 0) {
       toast(
         `Studied ${totals.units} ${app.viewer?.type === 'pdf' ? 'page' : 'section'}${totals.units === 1 ? '' : 's'}: ` +
-          `${totals.vocab} vocabulary card${totals.vocab === 1 ? '' : 's'}, ${totals.facts} fact${totals.facts === 1 ? '' : 's'} highlighted, ${totals.cards} fact card${totals.cards === 1 ? '' : 's'}` +
+          `${totals.vocab} vocabulary card${totals.vocab === 1 ? '' : 's'}` +
           (totals.duplicates ? ` · ${totals.duplicates} already covered` : '') +
           (failed ? ` · ${failed} failed` : ''),
         'info',
@@ -1507,16 +1502,6 @@ async function focusAnnotation(id) {
   render();
   await app.highlighter?.scrollToAnnotation(id);
   app.highlighter?.repaint();
-}
-
-/**
- * Notes-tab toggle for the vocab / fact highlight fills on the document.
- * The known-term underlines always paint, whatever the toggles say.
- */
-function toggleHighlightLayer(layer) {
-  state.hlLayers = { ...state.hlLayers, [layer]: !state.hlLayers[layer] };
-  app.highlighter?.repaint();
-  render();
 }
 
 /** Switch to the Flashcards tab and bring one card into view. */

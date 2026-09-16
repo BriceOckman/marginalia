@@ -13,7 +13,6 @@
 import { createAutoStudy } from './autostudy.js';
 import { openHeadlessPdf } from './bgtext.js';
 import { buildAnnotation, buildFlashcard } from './store.js';
-import { resolveCards } from './cardcount.js';
 import { coveredSubjects } from './dedupe.js';
 import { uid } from './util.js';
 import {
@@ -54,11 +53,6 @@ function backgroundTarget({ libraryId, docName, settings }) {
     // API key but doesn't care about the auto-study toggle.
     enabled: () => Boolean(settings().hasApiKey),
     docTitle: () => docName,
-    maxCards: () =>
-      resolveCards({
-        override: sidecar?.studyOptions?.cardsPerPage,
-        fallback: settings().autoStudyMaxCards,
-      }),
     coverage: () =>
       coveredSubjects([
         ...(sidecar?.flashcards ?? []),
@@ -252,7 +246,7 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
         // below retire the job from the durable cancelled/takenOver sets.
         outcome = {
           kind: 'study-done',
-          totals: { units: 0, vocab: 0, facts: 0, cards: 0, duplicates: 0 },
+          totals: { units: 0, vocab: 0, duplicates: 0 },
           failed: 0,
           stoppedBy: null,
         };

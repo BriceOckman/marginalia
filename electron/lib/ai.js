@@ -1,8 +1,8 @@
 import { getApiKey, getSettings } from './settings.js';
-import { parseStudyJson, collectFacts } from './studyjson.js';
-import { studyPrompt, STUDY_SYSTEM } from './prompts/anki.js';
+import { parseStudyJson } from './studyjson.js';
+import { studyPrompt, STUDY_SYSTEM } from './prompts/study.js';
 import { normalizeVocabKind } from './prompts/vocab.js';
-import { filterVocabulary, filterFacts } from './relevance.js';
+import { filterVocabulary } from './relevance.js';
 import { parseQuizJson, shuffleChoices } from './quizjson.js';
 import { cleanCardBack, selfReferentialMatch, isSubstantive } from './cardtext.js';
 import { parseGroupsJson, parseMergedCard } from './groupjson.js';
@@ -207,34 +207,20 @@ export async function explain({ docTitle, passage, question, history = [] }) {
 }
 
 /**
- * Auto-study one unit of text (a PDF page or an HTML section): vocabulary
- * worth a term card, and the facts worth a highlight — each fact carrying the
- * Q/A flashcards it supports, written to the Anki prompt in prompts/anki.js.
- * Spans must be verbatim so the renderer can anchor them and link each card
- * to its sentence. With more cards proposed than the cap allows, the first
- * facts win: the model was asked to put the most important first.
+ * Auto-study one unit of text (a PDF page or an HTML section): the vocabulary
+ * of the page — people, events, documents and terms — each worth a green
+ * highlight where it appears and a flashcard, written to the prompt in
+ * prompts/study.js. Terms must be verbatim so the renderer can anchor them.
  */
 /** A sanity ceiling only: vocabulary is otherwise uncapped, but a runaway reply is not a page. */
 const VOCAB_CEILING = 60;
 
-export async function extractStudyItems({
-  docTitle,
-  unitLabel,
-  text,
-  maxVocab = null,
-  maxFacts = 6,
-  maxCards,
-  covered = [],
-}) {
-  const settings = getSettings();
-  const cardCap = Math.max(0, Number(maxCards ?? settings.autoStudyMaxCards ?? 3));
+export async function extractStudyItems({ docTitle, unitLabel, text, maxVocab = null, covered = [] }) {
   const user = studyPrompt({
     docTitle,
     unitLabel,
     text: clamp(text, 24000),
     maxVocab,
-    maxFacts,
-    maxCards: cardCap,
     covered,
   });
   const system = STUDY_SYSTEM;
@@ -289,9 +275,6 @@ export async function extractStudyItems({
     .filter((item) => item.term && item.definition);
   const vocabulary = filterVocabulary(proposed, { subject });
 
-  const collected = collectFacts(items.facts, { maxFacts, maxCards: cardCap });
-  const facts = filterFacts(collected.facts);
-
   return {
     model: result.model,
     usage: result.usage,
@@ -300,9 +283,7 @@ export async function extractStudyItems({
     retried,
     subject,
     vocabulary: vocabulary.kept.slice(0, maxVocab ?? VOCAB_CEILING),
-    facts: facts.kept,
-    droppedCards: collected.droppedCards,
-    offSubject: [...vocabulary.dropped, ...facts.dropped],
+    offSubject: vocabulary.dropped,
   };
 }
 

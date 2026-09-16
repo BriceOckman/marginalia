@@ -576,14 +576,6 @@ button.tag {
   cursor: pointer;
 }
 
-button.tag:hover {
-  filter: brightness(0.95);
-}
-
-.tag.is-off {
-  opacity: 0.45;
-}
-
 .tag.vocab {
   background: var(--hl-green);
   border-color: transparent;
@@ -596,12 +588,6 @@ button.tag:hover {
   padding: 9px 11px;
   margin-bottom: 12px;
   background: var(--surface-2);
-}
-
-.tag.fact {
-  background: var(--hl-yellow);
-  border-color: transparent;
-  color: var(--text);
 }
 
 .text-layer ::selection {
@@ -801,47 +787,7 @@ button.tag:hover {
   color: var(--text-faint);
 }
 
-/* The question-cards-per-page picker above the Notes list. */
-.card-count-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-}
-
-.card-count-label {
-  flex-basis: 100%;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.card-count-row .card-count-select {
-  flex: 1;
-  min-width: 110px;
-}
-
-.card-count-select {
-  font: inherit;
-  font-size: 12.5px;
-  padding: 3px 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.card-count-hint {
-  flex-basis: 100%;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-faint);
-}
-
-/* What kind of card: person, event, document, term, fact. */
+/* What kind of card: person, event, document, term. */
 .card-kind {
   font-size: 10px;
   text-transform: uppercase;

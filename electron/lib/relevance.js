@@ -9,7 +9,7 @@
  * "Sage" as a key term in a political science chapter, "The Big Short" as
  * vocabulary in one on campaign finance.
  *
- * The model is told to skip them (see prompts/anki.js). This is the net
+ * The model is told to skip them (see prompts/study.js). This is the net
  * underneath: pure string checks, no model call, applied to the reply.
  */
 
@@ -90,25 +90,3 @@ export function filterVocabulary(items = [], { subject = '' } = {}) {
   return { kept, dropped };
 }
 
-/** The same net for the quoted claims: a copyright line is not a key fact. */
-export function isNoiseQuote(quote) {
-  const text = clean(quote);
-  if (!text) return true;
-  if (/©|\ball rights reserved\b|\bisbn\b|\bissn\b|cataloging-in-publication/i.test(text)) return true;
-  if (/^(printed|published|reprinted|typeset|distributed) (in|by|with)\b/i.test(text)) return true;
-  if (/\b(sage|routledge|pearson|wiley|springer|elsevier|palgrave|macmillan|cengage) publi(cations|shing)\b/i.test(text)) {
-    return true;
-  }
-  return false;
-}
-
-/** Filter a page's facts, keeping each one's cards with it. */
-export function filterFacts(facts = []) {
-  const kept = [];
-  const dropped = [];
-  for (const fact of facts) {
-    if (isNoiseQuote(fact.quote)) dropped.push({ quote: fact.quote, reason: 'publishing' });
-    else kept.push(fact);
-  }
-  return { kept, dropped };
-}

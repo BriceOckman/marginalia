@@ -72,7 +72,6 @@ async function runPdf() {
           studied: Boolean(entry) && !entry.error,
           error: entry?.error ?? null,
           vocab: entry?.vocab ?? 0,
-          facts: entry?.facts ?? 0,
           busy: false,
           queued: false,
         };
@@ -220,42 +219,22 @@ async function runPdf() {
   result.rendered = true;
 }
 
-/** Auto-study with a canned model reply: green vocab + card, yellow fact, both anchored to glyphs. */
+/** Auto-study with a canned model reply: green vocabulary highlights and their cards, anchored to glyphs. */
 async function runAutoStudy(viewer) {
   state.doc = { name: 'sample.pdf', libraryId: 'harness' };
   state.settings = { autoStudy: true, hasApiKey: true };
   state.sidecar = { annotations: [], flashcards: [], conversations: [], summary: { overview: null, sections: [] }, autoStudy: {}, studyOptions: {} };
   const studyRequests = [];
 
-  window.api.ai.study = async ({ text, maxCards }) => {
+  window.api.ai.study = async ({ text, covered }) => {
     result.studyInputLength = text.length;
-    studyRequests.push({ maxCards });
+    studyRequests.push({ covered });
     return {
       model: 'fake/model',
       vocabulary: [
         { term: 'Annotation', kind: 'term', definition: 'A mark or note a reader leaves in the margin of a text.' },
         { term: 'kindled', kind: 'event', definition: 'Set alight; here, awakened rather than passively filled.' },
         { term: 'not in the document', definition: 'should be dropped' },
-      ],
-      // Facts arrive with their Q/A cards already validated (the main
-      // process does that); a fact whose sentence isn't in the text must
-      // take its cards down with it.
-      facts: [
-        {
-          quote: 'First, mark what you do not understand, not only what you do.',
-          cards: [
-            { front: 'What should a reader mark first?', back: 'what they do not understand' },
-            { front: 'Which habit comes first in the three habits of reading?', back: 'marking what you do not understand' },
-          ],
-        },
-        {
-          quote: 'A margin note made in week one is a message to the reader you will be in week six',
-          cards: [{ front: 'Who is a week-one margin note a message to?', back: 'the reader you will be in week six' }],
-        },
-        {
-          quote: 'This sentence does not appear anywhere in the sample.',
-          cards: [{ front: 'Should this card exist?', back: 'no' }],
-        },
       ],
     };
   };
@@ -276,16 +255,14 @@ async function runAutoStudy(viewer) {
 
   const annotations = state.sidecar.annotations;
   const vocab = annotations.filter((a) => a.tags?.includes('vocab'));
-  const facts = annotations.filter((a) => a.tags?.includes('fact'));
   check('vocabulary present in text becomes green highlights', vocab.length === 2 && vocab.every((a) => a.color === 'green'), {
     terms: vocab.map((a) => a.selector.exact),
   });
   check('a term absent from the text is dropped, not invented', !vocab.some((a) => /not in the document/i.test(a.selector.exact)));
-  check('facts become yellow highlights', facts.length === 2 && facts.every((a) => a.color === 'yellow'), {
-    quotes: facts.map((a) => a.selector.exact.slice(0, 40)),
+  check('auto-study marks nothing but vocabulary', annotations.every((a) => a.tags?.includes('vocab')), {
+    tags: annotations.map((a) => (a.tags ?? []).join('+')),
   });
   const vocabCards = state.sidecar.flashcards.filter((c) => c.tags?.includes('vocab'));
-  const factCards = state.sidecar.flashcards.filter((c) => c.tags?.includes('fact'));
   check('each vocabulary term gets one flashcard with its definition', vocabCards.length === 2 &&
     vocabCards.every((c) => c.back.length > 10 && c.annotationId), {
     fronts: vocabCards.map((c) => c.front),
@@ -295,21 +272,10 @@ async function runAutoStudy(viewer) {
       vocabCards.some((c) => c.tags.includes('term')), {
       tags: vocabCards.map((c) => c.tags.join('+')),
     });
-  // Two of the three proposed cards ask the same thing ("mark what you do not
-  // understand") in different words, so one is dropped as already covered.
-  check('each fact yields its Q/A cards, linked to the yellow highlight they came from',
-    factCards.length === 2 && factCards.every((c) => facts.some((fact) => fact.id === c.annotationId)), {
-      fronts: factCards.map((c) => c.front),
-    });
-  check('a card is never treated as a duplicate of the sentence it was written from',
-    factCards.some((c) => /margin note/i.test(c.front)), { fronts: factCards.map((c) => c.front) });
-  check('two cards that ask the same thing in different words collapse to one',
-    factCards.filter((c) => /understand/i.test(c.back) || /understand/i.test(c.front)).length === 1, {
-      fronts: factCards.map((c) => c.front),
-    });
-  check('a fact whose sentence is not in the text takes its cards with it',
-    !factCards.some((c) => /Should this card exist/.test(c.front)));
-  check('the page ledger counts the cards', state.sidecar.autoStudy['page:1']?.cards === 2, {
+  check('every flashcard auto-study writes is a vocabulary card', state.sidecar.flashcards.length === vocabCards.length, {
+    tags: state.sidecar.flashcards.map((c) => (c.tags ?? []).join('+')),
+  });
+  check('the page ledger counts the terms', state.sidecar.autoStudy['page:1']?.vocab === 2, {
     entry: state.sidecar.autoStudy['page:1'],
   });
   check('the page is recorded as studied', Boolean(state.sidecar.autoStudy['page:1']));
@@ -323,17 +289,17 @@ async function runAutoStudy(viewer) {
 
   const index = viewer.scopeIndex('page:1');
   const parts = viewer.scopeParts('page:1');
-  const fact = facts[0];
-  const mark = parts.layer.querySelector(`.hl[data-id="${fact.id}"]`);
+  const term = vocab.find((a) => /Annotation/i.test(a.selector.exact)) ?? vocab[0];
+  const mark = parts.layer.querySelector(`.hl[data-id="${term.id}"]`);
   if (mark) {
     const box = mark.getBoundingClientRect();
-    const where = index.text.indexOf('First, mark what you do not understand');
-    const glyphs = offsetsToRange(index, where, where + 30).getBoundingClientRect();
+    const where = index.text.indexOf(term.selector.exact);
+    const glyphs = offsetsToRange(index, where, where + term.selector.exact.length).getBoundingClientRect();
     const ox = Math.min(box.right, glyphs.right) - Math.max(box.left, glyphs.left);
     const oy = Math.min(box.bottom, glyphs.bottom) - Math.max(box.top, glyphs.top);
-    check('yellow fact highlight sits on the printed sentence', ox > 4 && oy > 2, { overlapX: Math.round(ox), overlapY: Math.round(oy) });
+    check('the green vocabulary highlight sits on the printed word', ox > 4 && oy > 2, { overlapX: Math.round(ox), overlapY: Math.round(oy) });
   } else {
-    check('yellow fact highlight sits on the printed sentence', false, { reason: 'no mark painted' });
+    check('the green vocabulary highlight sits on the printed word', false, { reason: 'no mark painted' });
   }
 
   // Re-running must not duplicate anything.
@@ -344,7 +310,7 @@ async function runAutoStudy(viewer) {
   });
   check('studying again does not duplicate highlights or cards', annotations.length === before.a && state.sidecar.flashcards.length === before.c);
 
-  await runCardCountPicker(viewer, studyRequests);
+  await runStudyCoverage(viewer, studyRequests);
   await runDeduplication(viewer, studyRequests);
   await runPaintScheduling(viewer);
   await runNoteSheet(viewer);
@@ -625,10 +591,12 @@ async function runDeduplication(viewer, studyRequests) {
     flashcards: [
       { id: 'fc_pac', front: 'Super PAC', back: 'A committee that may raise unlimited sums independently of a campaign.', tags: ['vocab', 'auto'] },
       {
+        // A card from before the fact half of auto-study was removed: it stays
+        // in the deck, and the duplicate index still compares against it.
         id: 'fc_2055',
         front: 'Why is the immigrant population expected to shift by 2055?',
         back: 'Asian Americans are projected to become the largest immigrant group in the United States by 2055.',
-        tags: ['fact', 'auto'],
+        tags: ['auto'],
       },
     ],
     conversations: [],
@@ -654,17 +622,6 @@ async function runDeduplication(viewer, studyRequests) {
         { term: fresh, kind: 'term', definition: 'A mark or note a reader leaves in the margin of a text.' },
         { term: alreadyKnown, kind: 'term', definition: 'Set alight; here, awakened rather than passively filled.' },
       ],
-      facts: [
-        {
-          quote: 'First, mark what you do not understand, not only what you do.',
-          cards: [
-            {
-              front: 'What does the projection for 2055 say about Asian American immigration?',
-              back: 'That Asian Americans will be the largest immigrant group in the United States by 2055.',
-            },
-          ],
-        },
-      ],
     };
   };
 
@@ -678,12 +635,8 @@ async function runDeduplication(viewer, studyRequests) {
     fronts: vocabFronts,
   });
   check('a genuinely new term still gets through', vocabFronts.includes(fresh), { fronts: vocabFronts });
-  check('a differently-worded card about a claim already covered is skipped',
-    state.sidecar.flashcards.filter((card) => /2055/.test(card.front) || /2055/.test(card.back)).length === 1, {
-      cards: state.sidecar.flashcards.filter((card) => /2055/.test(card.back)).map((card) => card.front),
-    });
   const entry = state.sidecar.autoStudy['page:1'];
-  check('the page ledger counts what it skipped as already covered', (entry?.duplicates ?? 0) >= 2, { entry });
+  check('the page ledger counts what it skipped as already covered', (entry?.duplicates ?? 0) >= 1, { entry });
   check('the request told the model what was already covered',
     Array.isArray(studyRequests.at(-1).covered) && studyRequests.at(-1).covered.includes('Super PAC'), {
       covered: studyRequests.at(-1).covered,
@@ -707,82 +660,20 @@ async function runDeduplication(viewer, studyRequests) {
 }
 
 /**
- * The per-reading "Question cards per page" picker: it must change what the
- * next study request asks for, survive a re-render, and fall back to the
- * Settings default when cleared.
+ * Auto-study tells the model what earlier pages already covered, so a second
+ * page spends itself on what is new rather than proposing the same terms
+ * again. (This is where the per-reading "question cards per page" picker used
+ * to be tested; facts and their cards are gone, and so is the picker.)
  */
-async function runCardCountPicker(viewer, studyRequests) {
-  const store = await import('../../src/store.js');
-  const { renderHighlights } = await import('../../src/ui/panels.js');
-  const { resolveCards } = await import('../../src/cardcount.js');
-
-  check('the Settings default is what a study request asks for',
-    studyRequests.length > 0 && studyRequests[0].maxCards === 3, { asked: studyRequests.map((r) => r.maxCards) });
-
-  const host = document.createElement('div');
-  document.body.append(host);
-  const app = {
-    viewer,
-    sections: [],
-    settings: { autoStudyMaxCards: 3, hasApiKey: true, autoStudy: true },
-    autoStudy: null,
-    render: () => renderHighlights(host, app),
-    focusAnnotation() {},
-    createCardFromAnnotation() {},
-    askAbout() {},
-    retryPageStudy() {},
-    studyDocument() {},
-    studyAgain() {},
-    stopStudy() {},
-    resumeStudy() {},
-    retryFailedStudy() {},
-  };
-  app.render();
-
-  const select = host.querySelector('.card-count-select');
-  check('the Highlights tab offers a card-count picker with every choice',
-    Boolean(select) && select.options.length === 11 && select.value === '3', {
-      value: select?.value,
-      options: select?.options.length,
-    });
-  check('the hint says the default is in force', host.textContent.includes('the default for every reading'));
-  check('no "use default" button while the reading follows the default', !host.querySelector('.card-count-row .link-btn'));
-
-  select.value = '7';
-  select.dispatchEvent(new Event('change'));
-  check('choosing a number stores it on the reading', store.getCardsPerPage() === 7, {
-    stored: store.getCardsPerPage(),
-    // A snapshot: the live object is cleared again at the end of this check block.
-    sidecar: JSON.stringify(state.sidecar.studyOptions),
+async function runStudyCoverage(viewer, studyRequests) {
+  check('a study request carries what the deck already covers', Array.isArray(studyRequests.at(-1)?.covered), {
+    covered: studyRequests.at(-1)?.covered,
   });
-  const after = host.querySelector('.card-count-select');
-  check('the picker keeps the new value across the re-render', after?.value === '7');
-  check('the hint now says it applies to this reading only', host.textContent.includes('this reading only'));
-
-  // The next study request must carry it.
-  state.settings = app.settings;
-  const before = studyRequests.length;
-  await new Promise((resolve) => {
-    const study = createAutoStudy({ onStatus: (status) => status.kind === 'study-done' && resolve() });
-    study.forceAll([{ key: 'page:1', scope: 'page:1', label: 'p. 1', getText: () => viewer.scopeText('page:1') }]);
-  });
-  check('the next study request asks for the chosen number', studyRequests.length > before &&
-    studyRequests.at(-1).maxCards === 7, { asked: studyRequests.at(-1)?.maxCards });
-
-  const useDefault = host.querySelector('.card-count-row .link-btn');
-  check('a reading set apart from the default offers to go back', Boolean(useDefault), {
-    text: useDefault?.textContent,
-  });
-  useDefault.click();
-  check('clearing it follows the Settings default again',
-    store.getCardsPerPage() === null && resolveCards({ override: store.getCardsPerPage(), fallback: 3 }) === 3);
-  check('and the picker shows the default', host.querySelector('.card-count-select')?.value === '3');
-
-  // Leave it on screen, set apart from the default, so run.mjs can snapshot it.
-  host.querySelector('.card-count-select').value = '5';
-  host.querySelector('.card-count-select').dispatchEvent(new Event('change'));
-  host.className = 'card-count-demo';
-  host.style.cssText = 'position:fixed;left:20px;bottom:20px;width:340px;background:var(--surface);padding:10px;border-radius:10px;z-index:400;';
+  check(
+    'the terms already highlighted are in it',
+    (studyRequests.at(-1)?.covered ?? []).some((subject) => /annotation/i.test(subject)),
+    { covered: studyRequests.at(-1)?.covered }
+  );
 }
 
 /**
@@ -824,10 +715,10 @@ async function runQuiz(viewer) {
       store.addAnnotation({
         scope,
         selector: made.selector,
-        color: n === 0 ? 'blue' : 'yellow',
+        color: n === 0 ? 'green' : 'blue',
         note: n === 0 ? 'a definition' : '',
         pageLabel: label,
-        tags: [n === 0 ? 'vocab' : 'fact', 'auto'],
+        tags: n === 0 ? ['vocab', 'auto'] : [],
       });
     }
   }
@@ -955,9 +846,9 @@ async function runPageRetry(viewer, retryCalls) {
   // One highlight the reader made, one auto-study made, both on page 1.
   const manual = store.addAnnotation({ scope: 'page:1', selector: mine.selector, color: 'green', note: 'my own note' });
   store.addFlashcard({ front: 'my own card', back: 'written by hand', annotationId: manual.id, tags: [] });
-  const robot = store.addAnnotation({ scope: 'page:1', selector: auto.selector, color: 'yellow', tags: ['fact', 'auto'] });
+  const robot = store.addAnnotation({ scope: 'page:1', selector: auto.selector, color: 'green', tags: ['vocab', 'auto'] });
   store.addFlashcard({ front: 'kindling', back: 'from the model', annotationId: robot.id, tags: ['vocab', 'auto'] });
-  store.markStudied('page:1', { label: 'p. 1', vocab: 1, facts: 1 });
+  store.markStudied('page:1', { label: 'p. 1', vocab: 1 });
 
   const removed = store.clearAutoStudyForScope('page:1');
   check('retry clears the auto-study items', removed.annotations === 1 && removed.flashcards === 1, { removed });
@@ -977,7 +868,6 @@ async function runPageRetry(viewer, retryCalls) {
   window.api.ai.study = async () => ({
     model: 'fake/model',
     vocabulary: [{ term: 'Annotation', definition: 'A mark left in the margin.' }],
-    facts: [{ quote: 'the kindling is slow work' }],
   });
   const done = await new Promise((resolve) => {
     const study = createAutoStudy({ unitTimeoutMs: 20000, onStatus: (s) => s.kind === 'study-done' && resolve(s) });
@@ -988,7 +878,7 @@ async function runPageRetry(viewer, retryCalls) {
     setTimeout(() => resolve(null), 25000);
   });
   check('a forced retry re-studies the page', done?.totals.units === 1, { totals: done?.totals });
-  check('fresh auto items are back alongside the manual one', state.sidecar.annotations.length === 3, {
+  check('fresh auto items are back alongside the manual one', state.sidecar.annotations.length === 2, {
     tags: state.sidecar.annotations.map((a) => (a.tags ?? []).join('+') || 'manual'),
   });
 
@@ -1004,7 +894,7 @@ async function runPageRetry(viewer, retryCalls) {
   const label = document.querySelector('.page-wrap .page-study-state');
 
   viewer.refreshStudyChrome();
-  check('the page chrome reports what auto-study found', /1 vocab · 1 facts/.test(label.textContent), {
+  check('the page chrome reports what auto-study found', /1 term/.test(label.textContent), {
     label: label.textContent,
     tone: label.dataset.tone,
   });
@@ -1064,7 +954,7 @@ async function runStudyResilience(viewer) {
     if (unitLabel === 'hangs') {
       await new Promise(() => {}); // never settles, like a stalled free-tier request
     }
-    return { model: 'fake/model', vocabulary: [], facts: [{ quote: 'the kindling is slow work' }] };
+    return { model: 'fake/model', vocabulary: [{ term: 'kindled', definition: 'Set alight.' }] };
   };
 
   const unit = (key, label) => ({
@@ -1127,7 +1017,6 @@ async function runStudyResilience(viewer) {
             model: 'fake/model',
             subject: 'reading',
             vocabulary: [{ term: 'Annotation', kind: 'term', definition: 'A mark a reader leaves in a margin.' }],
-            facts: [],
           });
       });
 
@@ -1156,7 +1045,6 @@ async function runStudyResilience(viewer) {
       model: 'fake/model',
       subject: 'reading',
       vocabulary: [{ term: 'Annotation', kind: 'term', definition: 'A mark a reader leaves in a margin.' }],
-      facts: [],
     });
     await new Promise((resolve) => {
       const retry = createAutoStudy({
@@ -1181,7 +1069,7 @@ async function runStudyResilience(viewer) {
       });
       doomed.forceAll([slow]);
     });
-    stall?.({ model: 'fake/model', vocabulary: [], facts: [] });
+    stall?.({ model: 'fake/model', vocabulary: [] });
     await new Promise((resolve) => setTimeout(resolve, 150));
     const stillGood = state.sidecar.autoStudy['page:1'];
     check('a timeout on an already-studied page does not mark it failed',
@@ -1553,9 +1441,9 @@ async function runFolder() {
     {
       id: 'r1',
       name: 'Week 1',
-      annotations: [...makeNotes('page:1', 'p. 1', 3, 'vocab'), ...makeNotes('page:2', 'p. 2', 2, 'fact')],
+      annotations: [...makeNotes('page:1', 'p. 1', 3, 'vocab'), ...makeNotes('page:2', 'p. 2', 2, 'mine')],
     },
-    { id: 'r2', name: 'Week 2', annotations: makeNotes('page:1', 'p. 1', 4, 'fact') },
+    { id: 'r2', name: 'Week 2', annotations: makeNotes('page:1', 'p. 1', 4, 'mine') },
     { id: 'r3', name: 'Week 3', annotations: makeNotes('body', 'The document', 2, 'vocab') },
     { id: 'r4', name: 'Week 4 (no notes)', annotations: [] },
   ].map((reading) => ({ ...reading, units: unitsFromAnnotations(reading.annotations) }));

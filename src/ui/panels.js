@@ -5,14 +5,11 @@ import {
   removeAnnotation,
   updateFlashcard,
   removeFlashcard,
-  getCardsPerPage,
-  setCardsPerPage,
   getSectionSummary,
   getConversation,
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
 import { filterCards, markSegments } from '../cardsearch.js';
-import { CARD_CHOICES, labelForCards, describeCards, resolveCards, isOverridden } from '../cardcount.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -71,20 +68,6 @@ function studyHeader(app) {
   const controls = el(
     'div',
     { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;' },
-    el('button', {
-      class: `tag vocab${state.hlLayers.vocab ? '' : ' is-off'}`,
-      text: 'vocab',
-      title: state.hlLayers.vocab ? 'Hide vocabulary highlights on the page' : 'Show vocabulary highlights on the page',
-      'aria-pressed': String(state.hlLayers.vocab),
-      onclick: () => app.toggleHighlightLayer('vocab'),
-    }),
-    el('button', {
-      class: `tag fact${state.hlLayers.fact ? '' : ' is-off'}`,
-      text: 'fact',
-      title: state.hlLayers.fact ? 'Hide fact highlights on the page' : 'Show fact highlights on the page',
-      'aria-pressed': String(state.hlLayers.fact),
-      onclick: () => app.toggleHighlightLayer('fact'),
-    }),
     el('span', { style: 'font-size:11px;color:var(--text-faint);', text: coverage }),
     el('div', { style: 'flex:1' }),
     app.autoStudy?.isRunning()
@@ -97,7 +80,7 @@ function studyHeader(app) {
       : el('button', {
           class: 'btn',
           text: done ? 'Study the rest' : 'Study document',
-          title: 'Highlight vocabulary (green, with cards) and key facts (yellow) on every unstudied page',
+          title: 'Highlight the vocabulary, with a card for each term, on every unstudied page',
           onclick: () => app.studyDocument(),
         }),
     deferred > 0 && !app.autoStudy?.isRunning()
@@ -118,46 +101,7 @@ function studyHeader(app) {
       : null
   );
 
-  return el('div', { style: 'margin-bottom:12px;' }, controls, cardCountPicker(app));
-}
-
-/**
- * How many question cards a page should get. Changing it here applies to the
- * open reading only, and takes effect on the next page studied — so raising it
- * and pressing Retry is how you get more cards on a page you already have.
- */
-export function cardCountPicker(app) {
-  const override = getCardsPerPage();
-  const fallback = app.settings?.autoStudyMaxCards;
-  const current = resolveCards({ override, fallback });
-
-  const select = el('select', { class: 'card-count-select', 'aria-label': 'Question cards per page' });
-  for (const count of CARD_CHOICES) {
-    select.append(el('option', { value: String(count), text: labelForCards(count), selected: count === current }));
-  }
-  select.addEventListener('change', () => {
-    setCardsPerPage(Number(select.value));
-    app.render();
-  });
-
-  return el(
-    'div',
-    { class: 'card-count-row' },
-    el('label', { class: 'card-count-label', text: 'Question cards per page' }),
-    select,
-    isOverridden({ override, fallback })
-      ? el('button', {
-          class: 'link-btn',
-          text: 'Use default',
-          title: 'Follow the Settings default again for this reading',
-          onclick: () => {
-            setCardsPerPage(null);
-            app.render();
-          },
-        })
-      : null,
-    el('div', { class: 'card-count-hint', text: describeCards({ override, fallback }) })
-  );
+  return el('div', { style: 'margin-bottom:12px;' }, controls);
 }
 
 /**
@@ -242,7 +186,7 @@ function noteCard(annotation, app) {
 
   const meta = el('div', { class: 'anno-meta' });
   for (const tag of annotation.tags ?? []) {
-    if (tag === 'vocab' || tag === 'fact') meta.append(el('span', { class: `tag ${tag}`, text: tag }));
+    if (tag === 'vocab') meta.append(el('span', { class: `tag ${tag}`, text: tag }));
   }
   if (annotation.pageLabel) meta.append(el('span', { text: annotation.pageLabel }));
   meta.append(el('span', { text: relativeTime(annotation.createdAt) }));
@@ -504,7 +448,7 @@ function editableFace(card, field, placeholder, tokens = []) {
   return node;
 }
 
-const CARD_KINDS = new Set(['person', 'event', 'document', 'term', 'fact']);
+const CARD_KINDS = new Set(['person', 'event', 'document', 'term']);
 
 /** A small label for what kind of card this is, read from its tags. */
 export function kindChip(card) {

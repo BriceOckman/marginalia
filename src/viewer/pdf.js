@@ -487,7 +487,7 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
       if (!studyInfo) return;
       for (const [pageNumber, entry] of pages) {
         const info = studyInfo(`page:${pageNumber}`) ?? {};
-        const { vocab = 0, facts = 0, cards = 0, studied, error, busy, queued: isQueued } = info;
+        const { vocab = 0, studied, error, busy, queued: isQueued } = info;
 
         if (busy) {
           entry.studyLabel.textContent = 'Studying…';
@@ -500,10 +500,8 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
           entry.studyLabel.dataset.tone = 'muted';
         } else if (studied) {
           entry.studyLabel.textContent =
-            vocab + facts === 0
-              ? 'nothing to study here'
-              : `${vocab} vocab · ${facts} facts${cards ? ` · ${cards} cards` : ''}`;
-          entry.studyLabel.dataset.tone = vocab + facts === 0 ? 'muted' : 'ok';
+            vocab === 0 ? 'nothing to study here' : `${vocab} term${vocab === 1 ? '' : 's'}`;
+          entry.studyLabel.dataset.tone = vocab === 0 ? 'muted' : 'ok';
         } else {
           entry.studyLabel.textContent = 'not studied';
           entry.studyLabel.dataset.tone = 'muted';

@@ -7,7 +7,6 @@ const DEFAULTS = {
   autoOverview: true,
   autoStudy: true,
   autoStudyMaxPages: 60,
-  autoStudyMaxCards: 3,
   maxContextChars: 120000,
   requestTimeoutMs: 120000,
   reasoningEffort: 'none',
@@ -67,7 +66,6 @@ export function getSettings() {
     autoOverview: s.autoOverview,
     autoStudy: s.autoStudy,
     autoStudyMaxPages: s.autoStudyMaxPages,
-    autoStudyMaxCards: s.autoStudyMaxCards,
     maxContextChars: s.maxContextChars,
     requestTimeoutMs: s.requestTimeoutMs,
     reasoningEffort: s.reasoningEffort,
@@ -82,7 +80,7 @@ export function setSettings(patch = {}) {
   const current = rawSettings();
   const next = { ...current };
 
-  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'autoStudyMaxCards', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'highlightColors']) {
+  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'highlightColors']) {
     if (patch[field] !== undefined) next[field] = patch[field];
   }
 

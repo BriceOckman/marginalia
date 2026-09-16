@@ -12,12 +12,6 @@ export const state = {
   notesOpen: false,
   saving: false,
   dirty: false,
-  /**
-   * Notes-tab toggles for the highlight fills painted on the document.
-   * Turning a layer off hides its fills; the known-term underlines always
-   * paint regardless. Session-scoped, not stored in the sidecar.
-   */
-  hlLayers: { vocab: true, fact: true },
 };
 
 export function subscribe(fn) {
@@ -243,24 +237,6 @@ export function removeQuiz(id) {
 /* ---------------- auto-study ledger ---------------- */
 
 /** Studied means it completed. A recorded failure stays retryable. */
-/* ---------------- per-reading study options ---------------- */
-
-/** The open reading's own card-per-page setting, or null when it follows Settings. */
-export function getCardsPerPage() {
-  const value = state.sidecar?.studyOptions?.cardsPerPage;
-  return value === null || value === undefined ? null : value;
-}
-
-/** Set it, or pass null to go back to following the Settings default. */
-export function setCardsPerPage(count) {
-  if (!state.sidecar) return null;
-  state.sidecar.studyOptions = state.sidecar.studyOptions ?? {};
-  if (count === null) delete state.sidecar.studyOptions.cardsPerPage;
-  else state.sidecar.studyOptions.cardsPerPage = count;
-  persist();
-  emit('studyOptions');
-  return count;
-}
 
 export function isStudied(key) {
   const entry = state.sidecar?.autoStudy?.[key];
