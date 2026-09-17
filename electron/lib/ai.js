@@ -10,6 +10,7 @@ import {
   chatCompletion,
   fetchModels,
   createGate,
+  createPool,
   DEFAULT_TIMEOUT_MS,
 } from './openrouter.js';
 
@@ -22,6 +23,13 @@ import {
 // One gate for the whole process: every model call queues behind it.
 const gate = createGate();
 
+// Quiz building gets its own pool: a quiz is user-initiated and latency
+// matters, so its units build up to QUIZ_CONCURRENCY at a time instead of
+// queueing single-file behind background study traffic. Each lane keeps the
+// usual gap between starts, and a 429 still retries as usual.
+const QUIZ_CONCURRENCY = 3;
+const quizGate = createPool({ concurrency: QUIZ_CONCURRENCY });
+
 /** Keep requests inside a sane budget; summaries do not need the whole book verbatim. */
 function clamp(text, limit) {
   const value = String(text ?? '');
@@ -31,7 +39,7 @@ function clamp(text, limit) {
   return `${head}\n\n[… ${value.length - head.length - tail.length} characters omitted …]\n\n${tail}`;
 }
 
-async function chat({ system, messages, maxTokens = 1600, label = 'request', reasoningEffort }) {
+async function chat({ system, messages, maxTokens = 1600, label = 'request', reasoningEffort, gate: gateOverride } = {}) {
   const settings = getSettings();
   return chatCompletion({
     apiKey: getApiKey(),
@@ -42,12 +50,12 @@ async function chat({ system, messages, maxTokens = 1600, label = 'request', rea
     label,
     reasoningEffort: reasoningEffort ?? settings.reasoningEffort ?? 'none',
     timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
-    gate,
+    gate: gateOverride ?? gate,
   });
 }
 
-async function complete({ system, user, maxTokens, label, reasoningEffort }) {
-  return chat({ system, messages: [{ role: 'user', content: user }], maxTokens, label, reasoningEffort });
+async function complete({ system, user, maxTokens, label, reasoningEffort, gate: gateOverride } = {}) {
+  return chat({ system, messages: [{ role: 'user', content: user }], maxTokens, label, reasoningEffort, gate: gateOverride });
 }
 
 export async function listModels() {
@@ -352,6 +360,7 @@ export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, note
     maxTokens: budget,
     label: `quiz ${unitLabel}`,
     reasoningEffort: 'none',
+    gate: quizGate,
   });
 
   let parsed;
@@ -365,6 +374,7 @@ export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, note
       maxTokens: budget,
       label: `quiz ${unitLabel} (retry)`,
       reasoningEffort: 'none',
+      gate: quizGate,
     });
     parsed = parseQuizJson(second.text, { unitKey, unitLabel });
     if (parsed.questions.length === 0) throw err;

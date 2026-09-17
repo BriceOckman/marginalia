@@ -19,9 +19,13 @@ import {
   getSectionSummary,
   getConversation,
   upsertConversation,
+  persist,
   persistNow,
   getQuiz,
   recordAttempt,
+  clearQuizProgress,
+  saveQuiz,
+  removeQuiz,
 } from './store.js';
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
@@ -62,11 +66,13 @@ import {
 } from './hltypes.js';
 import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
-import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
-import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
+import { renderFolder, openReadingPicker, openFolderNamePrompt, openQuizCoveragePopup } from './ui/folder.js';
+import { applyExclusions, buildUnits, unitsFromAnnotations } from './quiz.js';
+import { outlineSectionsForBytes } from './pdfoutline.js';
 import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
-import { createQuiz, previewQuiz, scoreAttempt } from './quiz.js';
+import { previewQuiz, scoreAttempt } from './quiz.js';
+import { planQuiz } from './quizplan.js';
 import { openSettings } from './ui/settings.js';
 import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
@@ -150,6 +156,7 @@ const app = {
   toggleNotes,
   openFolder,
   closeFolder,
+  openLibraryContextMenu,
   renameFolder,
   editFolderReadings,
   removeReadingFromFolder,
@@ -159,10 +166,20 @@ const app = {
   exportFolderDeck,
   folderQuizPlan,
   startFolderQuiz,
+  stopFolderQuizJob,
   retakeFolderQuiz,
+  removeFolderQuiz,
+  openReadingQuiz,
+  removeReadingQuiz,
+  openFolderQuizCoverage,
+  openReadingQuizCoverage,
+  closedReadingSections,
+  loadFolderReadingQuizzes,
   renderFolderQuizRunner,
   quizPreview,
   startQuizGeneration,
+  stopQuizJob,
+  resumeQuiz,
   finishQuiz,
   retakeQuiz,
   showQuizSource,
@@ -202,6 +219,13 @@ async function boot() {
   wireDragAndDrop();
   wireShortcuts();
   subscribe(onStoreChange);
+
+  // Quiz builds run detached in the main process; their progress and
+  // completion arrive here no matter which reading is open.
+  window.api.quiz.onProgress(onQuizJobProgress);
+  window.api.quiz.onDone(onQuizJobDone);
+  window.api.folderQuiz.onProgress(onFolderQuizJobProgress);
+  window.api.folderQuiz.onDone(onFolderQuizJobDone);
 }
 
 /**
@@ -409,6 +433,14 @@ function openLibraryContextMenu(x, y, entry) {
       onClick: () => app.bgStudy.cancelForLibrary(entry.id),
     });
   }
+  items.push({
+    label: noKey ? 'Generate quiz\u2026 (needs API key)' : 'Generate quiz\u2026',
+    title: noKey
+      ? 'Add an OpenRouter API key in Settings to generate quizzes.'
+      : `Build a quiz from the notes in \u201c${entry.name}\u201d without opening it.`,
+    disabled: noKey,
+    onClick: () => openQuizDialog(entry),
+  });
   showContextMenu(x, y, items);
 }
 
@@ -519,6 +551,317 @@ function openBackgroundStudyDialog(entry) {
       hint.textContent = `Couldn't load this document: ${err.message}`;
     }
   })();
+}
+
+/**
+ * The mini quiz tab: coverage picker plus question count for any reading,
+ * open or not. Confirming starts a background quiz job; a toast announces
+ * the finished quiz.
+ */
+/**
+ * Remember the PDF outline in the sidecar so the library's "Generate quiz…"
+ * dialog can group pages under their section headers without opening the
+ * reading. The outline is only trusted while the file's content hash matches
+ * the one it was captured under.
+ */
+function cacheOutline(sections) {
+  if (state.doc?.docType !== 'pdf' || !state.sidecar) return;
+  state.sidecar.document.outline = (sections ?? []).map((section) => ({
+    id: section.id,
+    title: section.title,
+    fromPage: section.fromPage,
+    toPage: section.toPage,
+  }));
+  state.sidecar.document.outlineHash = state.sidecar.document.contentHash ?? null;
+  persist();
+}
+
+function openQuizDialog(entry) {
+  if (!requireKey()) return;
+  const isOpen = state.doc?.libraryId === entry.id;
+
+  const st = {
+    loading: true,
+    units: [],
+    groups: [],
+    unitWord: 'page',
+    deselected: {},
+    expanded: {},
+    requested: 10,
+  };
+
+  let close;
+  let body;
+  let countInput;
+  let statusLine;
+  let buildButton;
+
+  const includedUnits = () => st.units.filter((unit) => !st.deselected[unit.key]);
+  const plan = () => planQuiz(includedUnits(), st.requested);
+
+  /** Cached outline when it is fresh for this sidecar, else []. */
+  function freshOutline(sidecar) {
+    const outline = sidecar.document?.outline ?? [];
+    if (outline.length === 0) return [];
+    const fresh =
+      (sidecar.document?.outlineHash ?? null) === (sidecar.document?.contentHash ?? null);
+    return fresh ? outline : [];
+  }
+
+  /**
+   * Section headers for a closed reading: the cached outline when fresh,
+   * otherwise extracted from the PDF on demand (then cached for next time).
+   */
+  async function dialogSections(entry, sidecar) {
+    const cached = freshOutline(sidecar);
+    return cached.length > 0 ? cached : closedReadingSections(entry.id);
+  }
+
+  /** Section groups for the picker: outline sections when known, else one flat group. */
+  function dialogGroups(units, sections) {
+    if (st.unitWord !== 'page' || sections.length === 0) {
+      return [
+        {
+          id: 'all',
+          title: st.unitWord === 'page' ? 'Pages with notes' : 'Sections with notes',
+          children: units,
+        },
+      ];
+    }
+    const pageOf = (unit) => Number(String(unit.key).split(':')[1]);
+    const groups = sections
+      .map((section) => ({
+        id: section.id,
+        title: section.title,
+        children: units.filter((unit) => {
+          const page = pageOf(unit);
+          return (
+            Number.isFinite(page) &&
+            page >= (section.fromPage ?? 1) &&
+            page <= (section.toPage ?? Number.MAX_SAFE_INTEGER)
+          );
+        }),
+      }))
+      .filter((group) => group.children.length > 0);
+    const placed = new Set(groups.flatMap((group) => group.children.map((unit) => unit.key)));
+    const rest = units.filter((unit) => !placed.has(unit.key));
+    if (rest.length > 0) groups.push({ id: 'quiz:other-pages', title: 'Other pages', children: rest });
+    return groups;
+  }
+
+  function dialogGroup(group) {
+    const children = group.children;
+    const allOn = children.every((unit) => !st.deselected[unit.key]);
+    const open = Boolean(st.expanded[group.id]);
+    const head = el(
+      'div',
+      {
+        class: 'section-head',
+        onclick: () => {
+          st.expanded[group.id] = !open;
+          renderDialog();
+        },
+      },
+      el('span', { style: 'color:var(--text-faint);font-size:11px;', text: open ? '\u25be' : '\u25b8' }),
+      el('span', { class: 'section-title', text: group.title, title: group.title }),
+      el('button', {
+        class: 'link-btn',
+        text: allOn ? 'Unselect all' : 'Select all',
+        title: allOn
+          ? `Leave every ${st.unitWord} in this section out of the quiz`
+          : `Put every ${st.unitWord} in this section into the quiz`,
+        onclick: (event) => {
+          event.stopPropagation();
+          for (const unit of children) {
+            if (allOn) st.deselected[unit.key] = true;
+            else delete st.deselected[unit.key];
+          }
+          renderDialog();
+        },
+      })
+    );
+    const wrap = el('div', { class: 'section-item' }, head);
+    if (open) {
+      const countByKey = new Map(plan().allocation.map((slot) => [slot.key, slot.count]));
+      const rows = el('div', { class: 'quiz-pages' });
+      for (const unit of children) {
+        const off = Boolean(st.deselected[unit.key]);
+        const count = countByKey.get(unit.key);
+        rows.append(
+          el(
+            'div',
+            {
+              class: `quiz-page${off ? ' is-off' : ''}`,
+              title: off ? `Include this ${st.unitWord} in the quiz` : `Leave this ${st.unitWord} out of the quiz`,
+              onclick: () => {
+                if (off) delete st.deselected[unit.key];
+                else st.deselected[unit.key] = true;
+                renderDialog();
+              },
+            },
+            el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
+            el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
+            el('span', {
+              class: 'quiz-coverage-notes',
+              text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
+            }),
+            ...(count === undefined ? [] : [el('span', { class: 'quiz-coverage-count', text: `${count}Q` })])
+          )
+        );
+      }
+      wrap.append(rows);
+    }
+    return wrap;
+  }
+
+  function renderDialog() {
+    const p = plan();
+    body.replaceChildren();
+    if (st.loading) {
+      body.append(el('p', { class: 'hint', text: 'Loading notes\u2026' }));
+    } else if (st.units.length === 0) {
+      body.append(
+        el('p', {
+          class: 'hint',
+          text: 'No notes yet \u2014 highlight something or add a note first, then build a quiz.',
+        })
+      );
+    } else {
+      for (const group of st.groups) body.append(dialogGroup(group));
+    }
+
+    const included = includedUnits();
+    const plural = st.unitWord === 'page' ? 'pages' : 'sections';
+    statusLine.textContent =
+      st.units.length === 0
+        ? ''
+        : `${included.length} of ${st.units.length} ${plural} \u00b7 ${p.total} question${p.total === 1 ? '' : 's'}` +
+          (p.clamped ? ' (adjusted to fit your notes)' : '');
+    buildButton.disabled = st.loading || p.allocation.length === 0;
+  }
+
+  async function load() {
+    try {
+      if (isOpen) {
+        const sections = (await app.viewer?.getSections?.()?.catch(() => [])) ?? [];
+        st.units = buildUnits(app.viewer, sections);
+        st.unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
+        st.groups = dialogGroups(st.units, sections);
+      } else {
+        const sidecar = await window.api.readSidecar(entry.id);
+        st.units = unitsFromAnnotations(sidecar.annotations ?? []);
+        st.unitWord = sidecar.document?.docType === 'pdf' ? 'page' : 'section';
+        st.groups = dialogGroups(st.units, await dialogSections(entry, sidecar));
+      }
+      if (st.groups.length > 0) st.expanded[st.groups[0].id] = true;
+    } catch (err) {
+      body.replaceChildren(el('p', { class: 'hint', text: `Could not load notes: ${err.message}` }));
+      return;
+    } finally {
+      st.loading = false;
+    }
+    renderDialog();
+  }
+
+  async function build() {
+    const spec = quizJobSpec({
+      libraryId: entry.id,
+      docTitle: entry.name,
+      units: st.units,
+      requested: st.requested,
+      deselected: st.deselected,
+    });
+    if (!spec) {
+      toast('There are no notes to build a quiz from yet.', 'error', 5000);
+      return;
+    }
+    buildButton.disabled = true;
+    try {
+      const jobId = await window.api.quiz.start(spec);
+      quizJobs.set(jobId, { libraryId: entry.id, docTitle: entry.name, fromTab: false, planned: spec.planned, questionsDone: 0 });
+    } catch (err) {
+      toast(err.message, 'error', 8000);
+      buildButton.disabled = false;
+      return;
+    }
+    close();
+    toast(`Building a quiz for \u201c${entry.name}\u201d \u2014 we\u2019ll let you know when it\u2019s ready.`);
+  }
+
+  close = openModal(() => {
+    body = el('div', {});
+    statusLine = el('div', {
+      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:4px;',
+    });
+
+    countInput = el('input', {
+      type: 'number',
+      class: 'quiz-count',
+      min: '1',
+      value: String(st.requested),
+      style: 'width:84px;',
+      title: 'How many questions to ask',
+    });
+    let pending = null;
+    countInput.addEventListener('input', () => {
+      pending = countInput.value;
+    });
+    const commit = () => {
+      const raw = pending ?? countInput.value;
+      pending = null;
+      const n = Math.floor(Number(raw));
+      st.requested = raw !== '' && Number.isFinite(n) ? Math.max(0, n) : plan().minimum;
+      const next = plan();
+      if (next.clamped) st.requested = next.total;
+      countInput.value = String(st.requested);
+      renderDialog();
+    };
+    countInput.addEventListener('change', commit);
+    countInput.addEventListener('blur', commit);
+    countInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+      }
+    });
+
+    buildButton = el('button', {
+      class: 'btn btn-primary',
+      text: 'Generate quiz',
+      disabled: true,
+      onclick: build,
+    });
+
+    const root = el(
+      'div',
+      {},
+      el('h2', { text: `Quiz \u2014 ${entry.name}` }),
+      el('p', {
+        class: 'sub',
+        text: 'Pick what the quiz covers. It builds in the background \u2014 we\u2019ll let you know when it\u2019s ready.',
+      }),
+      body,
+      el(
+        'div',
+        { style: 'display:flex;align-items:flex-end;gap:10px;margin:8px 0 6px;' },
+        el(
+          'div',
+          {},
+          el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
+          countInput
+        )
+      ),
+      statusLine,
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: () => close() }),
+        buildButton
+      )
+    );
+    load();
+    return root;
+  });
 }
 
 /** The folders strip on the library screen. */
@@ -842,16 +1185,36 @@ async function exportFolderDeck() {
 
 /* ---------------- folder quiz ---------------- */
 
-function folderReadingsForQuiz() {
+/**
+ * Every folder reading that has notes, with its annotated units — the
+ * coverage picker lists these; the plan and the job spec filter them.
+ */
+function folderQuizReadings() {
   const view = app.folderView;
-  const selected = view.quizSelection ?? new Set();
   return (view.aggregate?.readings ?? [])
-    .filter((reading) => selected.has(reading.id))
     .map((reading) => ({
       id: reading.id,
       name: reading.name,
+      docType: reading.docType,
       units: unitsFromAnnotations(reading.annotations),
-    }));
+    }))
+    .filter((reading) => reading.units.length > 0);
+}
+app.folderQuizReadings = folderQuizReadings;
+
+/**
+ * The readings (and pages) the folder quiz covers: everything not
+ * deselected in the coverage picker. Deselected keys are
+ * `${readingId}::${unitKey}`, mirroring the reading quiz tab.
+ */
+function folderReadingsForQuiz() {
+  const deselected = app.folderView.quizDeselected ?? {};
+  return folderQuizReadings()
+    .map((reading) => ({
+      ...reading,
+      units: reading.units.filter((unit) => !deselected[`${reading.id}::${unit.key}`]),
+    }))
+    .filter((reading) => reading.units.length > 0);
 }
 
 function folderQuizPlan() {
@@ -862,59 +1225,256 @@ function folderQuizPlan() {
   });
 }
 
+/** The folder quiz job spec: readings with their annotated units and the plan's per-unit allocation. */
+function folderQuizJobSpec() {
+  const view = app.folderView;
+  if (!view?.aggregate) return null;
+  const readings = folderReadingsForQuiz();
+  const plan = planFolderQuiz(readings, view.quizRequested ?? 10, {
+    fullCoverage: Boolean(view.quizFullCoverage),
+  });
+  if (plan.readings.length === 0) return null;
+  const byId = new Map(readings.map((reading) => [reading.id, reading]));
+  return {
+    folderId: view.id,
+    folderName: view.aggregate.folder.name,
+    readings: plan.readings.map((planned) => {
+      const source = byId.get(planned.id);
+      return {
+        id: planned.id,
+        name: planned.name,
+        units: planned.units.map((slot) => {
+          const unit = source.units.find((candidate) => candidate.key === slot.key);
+          return {
+            key: slot.key,
+            label: slot.label,
+            notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
+          };
+        }),
+        allocation: planned.units.map((slot) => ({ key: slot.key, label: slot.label, count: slot.count })),
+      };
+    }),
+    requested: plan.requested,
+    planned: plan.total,
+    fullCoverage: plan.fullCoverage,
+  };
+}
+
+/**
+ * Start a folder quiz build as a background job: it keeps going even if the
+ * reader navigates away mid-build, and lands in the folder's quiz list.
+ */
 async function startFolderQuiz() {
   if (!requireKey()) return;
   const view = app.folderView;
-  const readings = folderReadingsForQuiz();
-  const plan = folderQuizPlan();
-  if (!plan || plan.readings.length === 0) {
-    toast('Choose at least one reading that has notes.', 'error', 5000);
+  const spec = folderQuizJobSpec();
+  if (!spec) {
+    toast('Select at least one page with notes below.', 'error', 5000);
     return;
   }
 
-  view.quizState = { mode: 'setup', generating: true, progress: null };
-  render();
-
+  let jobId;
   try {
-    const quiz = await createFolderQuiz({
-      plan,
-      readings,
-      folderName: view.aggregate.folder.name,
-      onProgress: (progress) => {
-        view.quizState.progress = progress;
-        render();
-      },
-    });
-
-    const quizzes = [quiz, ...(view.quizzes ?? [])];
-    await window.api.folders.writeQuizzes(view.id, quizzes);
-    view.quizzes = quizzes;
-
-    const uncovered = quiz.coverage.filter((slot) => slot.asked === 0);
-    if (uncovered.length > 0) {
-      toast(
-        `Quiz ready, but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
-          uncovered.map((slot) => slot.label).join(', '),
-        'error',
-        8000
-      );
-    } else {
-      toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
-    }
-
-    view.quizState = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
+    jobId = await window.api.folderQuiz.start(spec);
   } catch (err) {
     toast(err.message, 'error', 8000);
-    view.quizState = { mode: 'setup' };
-  } finally {
-    render();
+    return;
   }
+  app.folderQuizJobs.set(jobId, {
+    folderId: spec.folderId,
+    folderName: spec.folderName,
+    planned: spec.planned,
+    questionsDone: 0,
+  });
+  view.quizJobId = jobId;
+  render();
+}
+
+/** Stop the folder quiz build; the partial quiz is scrapped. */
+async function stopFolderQuizJob(jobId) {
+  const job = app.folderQuizJobs.get(jobId);
+  if (!job) return;
+  app.folderQuizJobs.delete(jobId);
+  try {
+    await window.api.folderQuiz.cancel(jobId);
+  } catch {
+    /* the job is already gone */
+  }
+  const view = app.folderView;
+  if (view?.quizJobId === jobId) view.quizJobId = null;
+  render();
+  toast('Quiz building stopped.');
+}
+
+function onFolderQuizJobProgress({ jobId, questions }) {
+  const job = app.folderQuizJobs.get(jobId);
+  if (!job) return;
+  job.questionsDone = (job.questionsDone ?? 0) + (questions ?? 0);
+  // Only re-render for the open folder; other folders' cards render when
+  // their quiz tab opens.
+  if (app.folderView?.id === job.folderId) render();
+}
+
+async function onFolderQuizJobDone({ jobId, quiz, error }) {
+  const job = app.folderQuizJobs.get(jobId);
+  app.folderQuizJobs.delete(jobId);
+  if (!job) return;
+
+  const view = app.folderView;
+  const stillHere = view?.id === job.folderId;
+  if (stillHere && view.quizJobId === jobId) view.quizJobId = null;
+
+  if (error || !quiz) {
+    toast(`Could not build the quiz for \u201c${job.folderName}\u201d: ${error ?? 'unknown error'}`, 'error', 8000);
+    render();
+    return;
+  }
+
+  try {
+    if (stillHere) {
+      const quizzes = [quiz, ...(view.quizzes ?? [])];
+      await window.api.folders.writeQuizzes(view.id, quizzes);
+      view.quizzes = quizzes;
+    } else {
+      const current = await window.api.folders.readQuizzes(job.folderId);
+      await window.api.folders.writeQuizzes(job.folderId, [quiz, ...current]);
+    }
+  } catch (err) {
+    toast(`The quiz for \u201c${job.folderName}\u201d was built but could not be saved: ${err.message}`, 'error', 8000);
+    render();
+    return;
+  }
+
+  // Finished quizzes never auto-open; the toast points at the new card and
+  // the user starts it when ready.
+  const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
+  if (uncovered.length > 0) {
+    toast(
+      `Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions, ` +
+        `but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
+        uncovered.map((slot) => slot.label).join(', '),
+      'error',
+      8000
+    );
+  } else if (stillHere && view.tab === 'quiz') {
+    toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
+  } else {
+    toast(`Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions.`);
+  }
+  render();
 }
 
 function retakeFolderQuiz(quizId) {
   app.folderView.tab = 'quiz';
   app.folderView.quizState = { mode: 'taking', quizId, index: 0, answers: {} };
   render();
+}
+
+/** Drop a folder quiz from the folder's quiz file. */
+async function removeFolderQuiz(quizId) {
+  const view = app.folderView;
+  if (!view) return;
+  const quizzes = (view.quizzes ?? []).filter((quiz) => quiz.id !== quizId);
+  view.quizzes = quizzes;
+  if (view.quizState?.quizId === quizId) view.quizState = { mode: 'setup' };
+  try {
+    await window.api.folders.writeQuizzes(view.id, quizzes);
+  } catch (err) {
+    toast(`Could not delete the quiz: ${err.message}`, 'error', 8000);
+  }
+  render();
+}
+
+/**
+ * Every quiz belonging to every reading in the folder, newest first.
+ * Read from each reading's sidecar and cached on the view; the cache is
+ * dropped when a reading quiz finishes while the folder is open.
+ */
+async function loadFolderReadingQuizzes() {
+  const view = app.folderView;
+  if (!view) return;
+  const out = [];
+  for (const reading of view.aggregate?.readings ?? []) {
+    try {
+      const sidecar = await window.api.readSidecar(reading.id);
+      for (const quiz of sidecar?.quizzes ?? []) {
+        out.push({ readingId: reading.id, readingName: reading.name, quiz });
+      }
+    } catch {
+      // An unreadable sidecar just contributes no quizzes.
+    }
+  }
+  out.sort((a, b) => String(b.quiz.createdAt ?? '').localeCompare(String(a.quiz.createdAt ?? '')));
+  if (app.folderView === view) {
+    view.readingQuizzes = out;
+    render();
+  }
+}
+
+/** Open a reading and start (or resume) one of its quizzes there. */
+async function openReadingQuiz(readingId, quizId, resume = false) {
+  await openReadingFromFolder(readingId);
+  if (resume) app.resumeQuiz(quizId);
+  else app.retakeQuiz(quizId);
+}
+
+/** Popup: what a folder quiz was generated from, per reading. */
+function openFolderQuizCoverage(quizId) {
+  const quiz = (app.folderView?.quizzes ?? []).find((item) => item.id === quizId);
+  if (!quiz) return;
+  openQuizCoveragePopup(
+    app,
+    `${quiz.questions.length} questions`,
+    (quiz.coverage ?? []).map((entry) => ({
+      readingId: entry.key,
+      readingName: entry.label,
+      units: entry.units ?? [],
+    }))
+  );
+}
+
+/** Popup: what one of a folder reading's quizzes was generated from. */
+function openReadingQuizCoverage(readingId, quizId) {
+  const found = (app.folderView?.readingQuizzes ?? []).find((entry) => entry.quiz.id === quizId);
+  if (!found) return;
+  openQuizCoveragePopup(
+    app,
+    `${found.quiz.questions.length} questions · from \u201c${found.readingName}\u201d`,
+    [
+      {
+        readingId: found.readingId,
+        readingName: found.readingName,
+        units: found.quiz.coverage ?? [],
+      },
+    ]
+  );
+}
+
+/**
+ * Delete one of a reading's quizzes from the folder's Quiz tab. A reading
+ * whose sidecar is live in memory goes through the store; a closed
+ * reading's sidecar is updated through the serialized write chain.
+ */
+async function removeReadingQuiz(readingId, quizId) {
+  try {
+    if (state.doc?.libraryId === readingId) {
+      removeQuiz(quizId);
+    } else {
+      await chainSidecarWrite(readingId, async () => {
+        const sidecar = await window.api.readSidecar(readingId);
+        sidecar.quizzes = (sidecar.quizzes ?? []).filter((quiz) => quiz.id !== quizId);
+        await window.api.writeSidecar(readingId, sidecar);
+      });
+    }
+  } catch (err) {
+    toast(`Could not delete the quiz: ${err.message}`, 'error', 8000);
+    return;
+  }
+  const view = app.folderView;
+  if (view) {
+    view.readingQuizzes = (view.readingQuizzes ?? []).filter((entry) => entry.quiz.id !== quizId);
+    render();
+  }
 }
 
 /** The folder quiz reuses the document quiz's taking/review screens. */
@@ -1155,7 +1715,7 @@ async function openEntry(libraryId) {
   app.highlighter = null;
   app.sections = [];
   app.activeConversationKey = null;
-  app.quizView = { mode: 'setup', requested: null, answers: {} };
+  app.quizView = quizViewWith({ mode: 'setup', requested: null, answers: {} });
   app.cardSearch = '';
   app.terms = [];
   app.folderCards = [];
@@ -1225,6 +1785,9 @@ async function openEntry(libraryId) {
       .getSections()
       .then((sections) => {
         app.sections = sections;
+        // The outline may resolve after the reader moved to another reading;
+        // only cache it when this document is still the open one.
+        if (state.doc?.libraryId === doc.libraryId) cacheOutline(sections);
         if (state.tab === 'summary') render();
         // HTML/DOCX have no pages, so study section by section from the top.
         if (doc.docType !== 'pdf') app.autoStudy?.enqueueAll(htmlUnits(sections));
@@ -2050,11 +2613,207 @@ async function goToSection(section) {
 
 /* ---------------- quiz ---------------- */
 
-function quizPreview() {
-  if (!app.viewer || !state.sidecar) return null;
-  return previewQuiz(app.viewer, app.sections ?? [], app.quizView.requested ?? 10);
+/**
+ * Every quizView assignment funnels through here so the setup screen's page
+ * selection and open sections survive mode changes. A fresh document passes no
+ * previous view and starts with everything selected.
+ */
+function quizViewWith(next, prev) {
+  return {
+    deselected: prev?.deselected ?? {},
+    expanded: prev?.expanded ?? {},
+    ...next,
+  };
 }
 
+function quizPreview() {
+  if (!app.viewer || !state.sidecar) return null;
+  return previewQuiz(
+    app.viewer,
+    app.sections ?? [],
+    app.quizView.requested ?? 10,
+    app.quizView.deselected
+  );
+}
+
+/* ---------------- background quiz jobs ---------------- */
+
+/**
+ * Quiz builds run detached in the main process, so they keep going while the
+ * reader looks at another reading — or at none at all. This tracks the live
+ * ones: jobId -> { libraryId, docTitle, fromTab, planned, questionsDone }.
+ */
+const quizJobs = new Map();
+app.quizJobs = quizJobs;
+
+/** Live folder quiz builds: jobId -> { folderId, folderName, planned, questionsDone }. */
+app.folderQuizJobs = new Map();
+
+/**
+ * Serializes sidecar read-modify-write cycles per reading, so two quiz jobs
+ * finishing for the same closed reading cannot clobber each other's save.
+ */
+const sidecarWriteChains = new Map();
+function chainSidecarWrite(libraryId, fn) {
+  const prev = sidecarWriteChains.get(libraryId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  sidecarWriteChains.set(libraryId, next);
+  next.finally(() => {
+    if (sidecarWriteChains.get(libraryId) === next) sidecarWriteChains.delete(libraryId);
+  });
+  return next;
+}
+
+/**
+ * Section headers for a closed reading: the cached outline when fresh,
+ * otherwise extracted from the PDF on demand (then cached for next time).
+ * Shared by the library quiz dialog and the folder quiz coverage picker.
+ */
+async function closedReadingSections(libraryId) {
+  const sidecar = await window.api.readSidecar(libraryId);
+  const outline = sidecar.document?.outline ?? [];
+  const fresh = outline.length > 0 && (sidecar.document?.outlineHash ?? null) === (sidecar.document?.contentHash ?? null);
+  if (fresh) return outline;
+  let doc;
+  try {
+    doc = await window.api.loadDocument(libraryId);
+  } catch (err) {
+    console.warn('[quiz] could not load document for outline:', err);
+    return [];
+  }
+  if (doc.docType !== 'pdf' || !doc.bytes) return [];
+  let sections;
+  try {
+    sections = await outlineSectionsForBytes(doc.bytes);
+  } catch (err) {
+    console.warn('[quiz] outline extraction failed:', err);
+    return [];
+  }
+  const compact = sections.map((section) => ({
+    id: section.id,
+    title: section.title,
+    fromPage: section.fromPage,
+    toPage: section.toPage,
+  }));
+  // Cache for next time, serialized with the other closed-reading
+  // sidecar writes so a finishing quiz job cannot clobber it.
+  chainSidecarWrite(libraryId, async () => {
+    const current = await window.api.readSidecar(libraryId);
+    current.document.outline = compact;
+    current.document.outlineHash = current.document.contentHash ?? null;
+    await window.api.writeSidecar(libraryId, current);
+  }).catch(() => {});
+  return sections;
+}
+app.closedReadingSections = closedReadingSections;
+
+/** The quiz object every builder produces, from units, an allocation, and plan totals. */
+function quizJobSpec({ libraryId, docTitle, units, requested, deselected }) {
+  const included = applyExclusions(units, deselected);
+  const plan = planQuiz(included, requested);
+  if (plan.allocation.length === 0) return null;
+  return {
+    libraryId,
+    docTitle,
+    units: included.map((unit) => ({
+      key: unit.key,
+      label: unit.label,
+      notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
+    })),
+    allocation: plan.allocation.map((slot) => ({ key: slot.key, label: slot.label, count: slot.count })),
+    requested: plan.requested,
+    planned: plan.total,
+    fullCoverage: plan.fullCoverage,
+  };
+}
+
+function onQuizJobProgress({ jobId, questions }) {
+  const job = quizJobs.get(jobId);
+  if (!job) return;
+  job.questionsDone = (job.questionsDone ?? 0) + (questions ?? 0);
+  // Only re-render for the open reading's own jobs; other readings' cards
+  // render when their quiz tab opens — except a folder showing this reading,
+  // whose generating card should tick live too.
+  if (job.libraryId === state.doc?.libraryId) {
+    render();
+    return;
+  }
+  const view = app.folderView;
+  if (
+    view?.id &&
+    !dom.folder.hidden &&
+    (view.aggregate?.readings ?? []).some((reading) => reading.id === job.libraryId)
+  ) {
+    render();
+  }
+}
+
+async function onQuizJobDone({ jobId, quiz, error }) {
+  const job = quizJobs.get(jobId);
+  quizJobs.delete(jobId);
+  if (!job) return;
+
+  const wasTabJob = app.quizView?.quizJobId === jobId;
+  if (wasTabJob) {
+    app.quizView = quizViewWith({ generating: false, quizJobId: null }, app.quizView);
+  }
+
+  if (error || !quiz) {
+    toast(
+      wasTabJob
+        ? (error ?? 'The quiz could not be generated.')
+        : `Could not build the quiz for \u201c${job.docTitle}\u201d: ${error ?? 'unknown error'}`,
+      'error',
+      8000
+    );
+    render();
+    return;
+  }
+
+  // Saving stays with the renderer: the open document's sidecar lives in
+  // memory here, so it is saved the normal way; a closed reading's sidecar
+  // is read, appended to, and written back through the main process.
+  try {
+    if (state.doc?.libraryId === job.libraryId) {
+      saveQuiz(quiz);
+    } else {
+      await chainSidecarWrite(job.libraryId, async () => {
+        const sidecar = await window.api.readSidecar(job.libraryId);
+        sidecar.quizzes = [...(sidecar.quizzes ?? []), quiz];
+        await window.api.writeSidecar(job.libraryId, sidecar);
+      });
+    }
+  } catch (err) {
+    toast(`The quiz for \u201c${job.docTitle}\u201d was built but could not be saved: ${err.message}`, 'error', 8000);
+    render();
+    return;
+  }
+
+  // A new reading quiz may belong to a folder that is open right now; drop
+  // the folder's cached reading-quiz list so the Quiz tab picks it up.
+  if (app.folderView?.readingQuizzes) app.folderView.readingQuizzes = null;
+
+  // Finished quizzes never auto-open; the toast points at the new card and
+  // the user starts it when ready.
+  const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
+  if (uncovered.length > 0) {
+    toast(
+      `Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions, ` +
+        `but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
+        uncovered.map((slot) => slot.label).join(', '),
+      'error',
+      8000
+    );
+  } else {
+    toast(`Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions.`);
+  }
+  render();
+}
+
+/**
+ * Start a quiz build for the open reading as a background job: it keeps
+ * going even if the reader navigates away mid-build.
+ */
 async function startQuizGeneration() {
   if (!requireKey()) return;
   const preview = quizPreview();
@@ -2062,46 +2821,52 @@ async function startQuizGeneration() {
     toast('There are no notes to build a quiz from yet.', 'error', 5000);
     return;
   }
+  const spec = quizJobSpec({
+    libraryId: state.doc.libraryId,
+    docTitle: state.doc.name,
+    units: preview.units,
+    requested: app.quizView.requested ?? preview.plan.total,
+    deselected: app.quizView.deselected,
+  });
+  if (!spec) {
+    toast('There are no notes to build a quiz from yet.', 'error', 5000);
+    return;
+  }
 
-  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null };
-  render();
-
+  let jobId;
   try {
-    const quiz = await createQuiz({
-      viewer: app.viewer,
-      sections: app.sections ?? [],
-      requested: app.quizView.requested ?? preview.plan.total,
-      onProgress: (progress) => {
-        app.quizView.progress = progress;
-        render();
-      },
-    });
-
-    if (!quiz) {
-      toast('There are no notes to build a quiz from yet.', 'error', 5000);
-      app.quizView = { mode: 'setup', requested: app.quizView.requested, answers: {} };
-      return;
-    }
-
-    const uncovered = quiz.coverage.filter((slot) => slot.asked === 0);
-    if (uncovered.length > 0) {
-      toast(
-        `Quiz ready, but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
-          uncovered.map((slot) => slot.label).join(', '),
-        'error',
-        8000
-      );
-    } else {
-      toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} parts.`);
-    }
-
-    app.quizView = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
+    jobId = await window.api.quiz.start(spec);
   } catch (err) {
     toast(err.message, 'error', 8000);
-    app.quizView = { mode: 'setup', requested: app.quizView.requested, answers: {} };
-  } finally {
-    render();
+    return;
   }
+  quizJobs.set(jobId, { libraryId: spec.libraryId, docTitle: spec.docTitle, fromTab: true, planned: spec.planned, questionsDone: 0 });
+  app.quizView = { ...app.quizView, mode: 'setup', generating: true, quizJobId: jobId };
+  render();
+}
+
+/** Stop the in-tab quiz build; the partial quiz is scrapped. */
+/**
+ * Stops a live quiz job and discards its partial results. Called from the
+ * "Stop" action on a generating-quiz card.
+ */
+async function stopQuizJob(jobId) {
+  const job = quizJobs.get(jobId);
+  if (!job) return;
+  quizJobs.delete(jobId);
+  try {
+    await window.api.quiz.cancel(jobId);
+  } catch {
+    /* the job is already gone */
+  }
+  if (app.quizView?.quizJobId === jobId) {
+    app.quizView = quizViewWith(
+      { mode: 'setup', requested: app.quizView.requested, answers: {} },
+      app.quizView
+    );
+  }
+  render();
+  toast('Quiz building stopped.');
 }
 
 function finishQuiz() {
@@ -2109,12 +2874,30 @@ function finishQuiz() {
   if (!quiz) return;
   const attempt = scoreAttempt(quiz, app.quizView.answers);
   recordAttempt(quiz.id, attempt);
-  app.quizView = { mode: 'results', quizId: quiz.id, attempt };
+  clearQuizProgress(quiz.id);
+  app.quizView = quizViewWith({ mode: 'results', quizId: quiz.id, attempt }, app.quizView);
   render();
 }
 
 function retakeQuiz(quizId) {
-  app.quizView = { mode: 'taking', quizId, index: 0, answers: {} };
+  clearQuizProgress(quizId);
+  app.quizView = quizViewWith({ mode: 'taking', quizId, index: 0, answers: {} }, app.quizView);
+  state.tab = 'quiz';
+  render();
+}
+
+/** Pick up a quiz left mid-taking, answers and position intact. */
+function resumeQuiz(quizId) {
+  const progress = getQuiz(quizId)?.inProgress;
+  app.quizView = quizViewWith(
+    {
+      mode: 'taking',
+      quizId,
+      index: progress?.index ?? 0,
+      answers: { ...(progress?.answers ?? {}) },
+    },
+    app.quizView
+  );
   state.tab = 'quiz';
   render();
 }

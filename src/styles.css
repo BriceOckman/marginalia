@@ -1181,6 +1181,15 @@ button.tag {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* Quiz cards in the Quizzes lists: accent on hover, like other rows. */
+.quiz-card:hover {
+  border-color: var(--accent);
+}
+
+.quiz-card:hover .anno-quote {
+  color: var(--accent);
+}
+
 .anno-swatch {
   width: 3px;
   border-radius: 2px;
@@ -1790,6 +1799,7 @@ button.tag {
 textarea,
 input[type='text'],
 input[type='password'],
+input[type='number'].quiz-count,
 select {
   font: inherit;
   font-size: 13px;
@@ -2173,6 +2183,44 @@ select:focus {
   overflow: hidden;
 }
 
+/* The "what was this quiz generated from" popup. */
+.quiz-coverage-popup {
+  max-height: 60vh;
+  overflow-y: auto;
+  margin-top: 12px;
+}
+
+.quiz-coverage-group + .quiz-coverage-group {
+  margin-top: 18px;
+}
+
+.quiz-coverage-reading {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.quiz-coverage-section {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-faint);
+  margin: 10px 0 4px;
+}
+
+.quiz-coverage-section:first-child {
+  margin-top: 0;
+}
+
+.quiz-coverage-popup .quiz-coverage-row:first-of-type {
+  border-top-left-radius: var(--radius);
+  border-top-right-radius: var(--radius);
+}
+
+.quiz-coverage-popup .quiz-coverage-row:last-child {
+  border-bottom-left-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+}
+
 .quiz-coverage-row {
   display: flex;
   align-items: center;
@@ -2225,6 +2273,52 @@ select:focus {
 .quiz-coverage-count[data-tone='mixed'] {
   color: #8a6a1f;
   background: var(--hl-yellow);
+}
+
+/* Coverage, regrouped: sections that open onto their pages, so the reader
+   picks which pages the quiz covers. Headers reuse .section-head, so they
+   answer the pointer the way summary sections do. */
+.quiz-pages {
+  padding: 2px 0 8px;
+}
+
+.quiz-page {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 30px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.quiz-page:hover {
+  background: var(--surface);
+}
+
+.quiz-page-check {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  color: var(--accent);
+}
+
+.quiz-page-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  transition: color 0.12s;
+}
+
+.quiz-page.is-off .quiz-page-label {
+  color: var(--text-faint);
+}
+
+.quiz-page:hover .quiz-page-label {
+  color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {

@@ -45,6 +45,7 @@ import {
   writeFolderNotes,
 } from './lib/folders.js';
 import { readJobs, writeJobs } from './lib/bgjobs.js';
+import { startQuizJob, cancelQuizJob, startFolderQuizJob } from './lib/quizjobs.js';
 import fs from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -241,6 +242,17 @@ handle('ai:study', (payload) => extractStudyItems(payload));
 handle('ai:digest', (payload) => digestChunk(payload));
 handle('ai:overviewFrom', (payload) => overviewFromDigests(payload));
 handle('ai:quiz', (payload) => generateQuizQuestions(payload));
+
+/** Quiz builds run detached in the main process; progress lands via events. */
+function emitToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+handle('quiz:start', (spec) => startQuizJob(spec, emitToRenderer, { generateQuizQuestions }));
+handle('quiz:cancel', (jobId) => cancelQuizJob(jobId));
+// Folder quiz jobs share the job map, so quiz:cancel stops them too; the
+// folderquiz:cancel alias just reads better at the call site.
+handle('folderquiz:start', (spec) => startFolderQuizJob(spec, emitToRenderer, { generateQuizQuestions }));
+handle('folderquiz:cancel', (jobId) => cancelQuizJob(jobId));
 handle('ai:groupTerms', (payload) => groupSimilarTerms(payload));
 handle('ai:mergeCards', (payload) => mergeCards(payload));
 

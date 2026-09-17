@@ -97,6 +97,25 @@ export function createGate({ minGapMs = MIN_GAP_MS, sleepImpl = defaultSleep, no
 }
 
 /**
+ * Bounded parallelism over the serializing gate above: `concurrency` lanes,
+ * dealt round-robin, so up to that many requests run at once while each lane
+ * still keeps its minimum gap between starts. For user-initiated,
+ * latency-sensitive work (quiz building) that must not queue single-file
+ * behind the background study traffic; a 429 still retries as usual.
+ */
+export function createPool({ concurrency = 3, minGapMs = MIN_GAP_MS, sleepImpl = defaultSleep, now = () => Date.now() } = {}) {
+  const lanes = Array.from({ length: Math.max(1, Math.floor(concurrency)) }, () =>
+    createGate({ minGapMs, sleepImpl, now })
+  );
+  let next = 0;
+  return function pool(fn) {
+    const lane = lanes[next % lanes.length];
+    next += 1;
+    return lane(fn);
+  };
+}
+
+/**
  * POST with a hard timeout and bounded retries. A request that never answers
  * is the failure mode that used to wedge the study queue, so there is always
  * an AbortController behind it.

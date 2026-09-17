@@ -2,9 +2,9 @@
  * The Quiz tab: set up a quiz from the Notes, take it one question at a time,
  * then review it with the correct answers and a per-unit breakdown.
  */
-import { listQuizzes, getQuiz, removeQuiz } from '../store.js';
+import { listQuizzes, getQuiz, removeQuiz, saveQuizProgress, clearQuizProgress, state } from '../store.js';
 import { describePlan } from '../quizplan.js';
-import { el, relativeTime, truncate, thinkingIndicator } from '../util.js';
+import { el, relativeTime, truncate } from '../util.js';
 
 function emptyState(title, body) {
   return el('div', { class: 'empty' }, el('strong', { text: title }), body);
@@ -18,20 +18,22 @@ export function renderQuiz(host, app) {
   const handlers = {
     onChoose: (questionId, index) => {
       app.quizView.answers[questionId] = index;
+      saveQuizProgress(view.quizId, { index: view.index ?? 0, answers: view.answers });
       app.render();
     },
     onIndex: (index) => {
       app.quizView.index = index;
+      saveQuizProgress(view.quizId, { index, answers: view.answers });
       app.render();
     },
     onFinish: () => app.finishQuiz(),
     onLeave: () => {
-      app.quizView = { mode: 'setup', requested: view.requested, answers: {} };
+      app.quizView = { ...view, mode: 'setup', quizId: null, answers: {} };
       app.render();
     },
     onRetake: () => app.retakeQuiz(view.quizId),
     onNew: () => {
-      app.quizView = { mode: 'setup', requested: view.requested, answers: {} };
+      app.quizView = { ...view, mode: 'setup', quizId: null, answers: {} };
       app.render();
     },
     onShowSource: (question) => app.showQuizSource(question),
@@ -64,6 +66,22 @@ export function renderQuizRunner(quiz, view, handlers) {
 
 function renderSetup(app, view) {
   const wrap = el('div', {});
+  view.deselected ??= {};
+  view.expanded ??= {};
+
+  // Sections arrive just after the document opens; the coverage groups need
+  // them, so nudge a re-render when they land if they have not yet.
+  if (app.viewer?.type === 'pdf' && (app.sections ?? []).length === 0 && !view.sectionsRequested) {
+    view.sectionsRequested = true;
+    app.viewer
+      .getSections()
+      .then((sections) => {
+        app.sections = sections;
+        app.render();
+      })
+      .catch(() => {});
+  }
+
   const preview = app.quizPreview();
 
   if (!preview || preview.units.length === 0) {
@@ -78,39 +96,71 @@ function renderSetup(app, view) {
   }
 
   const { plan, units } = preview;
+  const unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
+  const deselected = view.deselected;
+  const groups = coverageGroups(app, units);
+  const countByKey = new Map(plan.allocation.map((slot) => [slot.key, slot.count]));
+  const summary = describeSelection(app, units, deselected);
 
-  if (view.generating) {
-    const progress = view.progress;
+  const resumable = listQuizzes()
+    .filter((quiz) => quiz.inProgress)
+    .sort((a, b) => String(b.inProgress.updatedAt ?? '').localeCompare(String(a.inProgress.updatedAt ?? '')))[0];
+  if (resumable && !view.generating) {
+    const done = Object.keys(resumable.inProgress.answers ?? {}).length;
     wrap.append(
       el(
         'div',
-        { style: 'padding:8px 0 16px;' },
-        thinkingIndicator(
-          progress?.label
-            ? `Writing questions on ${progress.label} (${progress.done + 1} of ${progress.total})`
-            : 'Writing questions'
+        { class: 'anno', style: 'margin-bottom:16px;' },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: `Quiz in progress — ${done} of ${resumable.questions.length} answered`,
+        }),
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: relativeTime(resumable.inProgress.updatedAt) }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Resume',
+            onclick: () => app.resumeQuiz(resumable.id),
+          }),
+          el('button', {
+            class: 'link-btn danger',
+            text: 'Discard',
+            title: 'Discard this unfinished attempt',
+            onclick: () => {
+              clearQuizProgress(resumable.id);
+              app.render();
+            },
+          })
         )
       )
     );
-    wrap.append(
-      el('div', {
-        style: 'font-size:11.5px;color:var(--text-faint);line-height:1.5;',
-        text: `One request per part of the reading, so every one of the ${plan.units} gets covered.`,
-      })
-    );
-    return wrap;
   }
 
   const countInput = el('input', {
     type: 'number',
+    class: 'quiz-count',
     min: String(Math.max(1, plan.minimum)),
     max: String(plan.capacity),
-    value: String(view.requested ?? plan.total),
+    // While typing, other renders (sections landing, study progress) must not
+    // wipe the in-progress value, so it rides on the view until committed.
+    value: String(view.pendingRequested ?? view.requested ?? plan.total),
     style: 'width:84px;',
   });
   countInput.addEventListener('input', () => {
-    app.quizView.requested = Number(countInput.value) || plan.minimum;
-    app.render();
+    view.pendingRequested = countInput.value;
+  });
+
+  const createBtn = el('button', {
+    class: 'btn btn-primary',
+    text: view.generating ? 'Generating…' : 'Create quiz',
+    style: 'margin-bottom:1px;',
+    title: view.generating ? 'A quiz is already building — see its card under Quizzes below.' : summary,
+    disabled: plan.units === 0 || view.generating,
+    onclick: () => app.startQuizGeneration(),
   });
 
   wrap.append(
@@ -123,63 +173,278 @@ function renderSetup(app, view) {
         el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
         countInput
       ),
-      el('button', {
-        class: 'btn btn-primary',
-        text: 'Create quiz',
-        style: 'margin-bottom:1px;',
-        onclick: () => app.startQuizGeneration(),
-      })
+      createBtn
     )
   );
 
+  // Which pages made the cut, kept visible under the button.
   wrap.append(
     el('div', {
-      style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
-      text: describePlan(plan),
-    })
-  );
-  wrap.append(
-    el('div', {
-      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:16px;',
-      text:
-        `Between ${plan.minimum} and ${plan.capacity} — at least one question per annotated part, ` +
-        'and no more than your notes can support.',
+      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:4px;',
+      text: summary,
+      title: summary,
     })
   );
 
-  // Coverage preview: exactly what each part will contribute.
+  const planLine = el('div', {
+    style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
+    text:
+      plan.units === 0
+        ? `Select at least one ${unitWord} below to build a quiz.`
+        : describePlan(plan),
+  });
+  wrap.append(planLine);
+  if (plan.units > 0) {
+    wrap.append(
+      el('div', {
+        style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:8px;',
+        text:
+          `Between ${plan.minimum} and ${plan.capacity} — at least one question per included part, ` +
+          'and no more than your notes can support.',
+      })
+    );
+  }
+
+  // Coverage: sections that open onto their pages, so the reader picks which
+  // pages the quiz covers.
   wrap.append(
     el('div', {
       style:
-        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin-bottom:8px;',
+        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:12px 0 8px;',
       text: 'Coverage',
     })
   );
 
-  const table = el('div', { class: 'quiz-coverage' });
-  for (const slot of plan.allocation) {
-    const unit = units.find((candidate) => candidate.key === slot.key);
-    table.append(
-      el(
-        'div',
-        { class: 'quiz-coverage-row' },
-        el('span', { class: 'quiz-coverage-label', text: slot.label, title: slot.label }),
-        el('span', {
-          class: 'quiz-coverage-notes',
-          text: `${unit?.noteCount ?? 0} note${unit?.noteCount === 1 ? '' : 's'}`,
-        }),
-        el('span', { class: 'quiz-coverage-count', text: `${slot.count}Q` })
-      )
-    );
-  }
-  wrap.append(table);
+  const countSpans = [];
+  for (const group of groups) wrap.append(coverageGroup(app, view, group, countByKey, countSpans));
+
+  // Committing the count must not rebuild the page: the input keeps focus,
+  // and a click that caused the blur (Create quiz) still lands on its button.
+  // Only the plan-dependent bits — the per-page question counts, the plan
+  // line, and the button state — refresh in place.
+  countInput.addEventListener('change', () => {
+    const raw = countInput.value.trim();
+    const n = Number(raw);
+    app.quizView.requested = raw !== '' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : plan.minimum;
+    view.pendingRequested = undefined;
+
+    const next = app.quizPreview();
+    // The plan clamps to what the notes can support ("Lowered to 74"); the box
+    // shows the real total, not the wish. Untouched when nothing clamped, so a
+    // typed value survives while no pages are selected.
+    if (next.plan.clamped) app.quizView.requested = next.plan.total;
+    countInput.value = String(app.quizView.requested);
+
+    const nextCounts = new Map(next.plan.allocation.map((slot) => [slot.key, slot.count]));
+    for (const [key, span] of countSpans) {
+      const c = nextCounts.get(key);
+      span.textContent = c === undefined ? '' : `${c}Q`;
+    }
+    planLine.textContent =
+      next.plan.units === 0
+        ? `Select at least one ${unitWord} below to build a quiz.`
+        : describePlan(next.plan);
+    createBtn.disabled = next.plan.units === 0;
+  });
+
   wrap.append(renderHistory(app));
   return wrap;
 }
 
+/**
+ * The coverage picker groups annotated units under their section. PDFs group
+ * pages under the outline (or its page-chunk fallback); single-scope documents
+ * already quiz per section, so each group holds its one unit.
+ */
+function coverageGroups(app, units) {
+  if (app.viewer?.type !== 'pdf') {
+    return units.map((unit) => ({ id: unit.key, title: unit.label, children: [unit] }));
+  }
+  const pageOf = (unit) => Number(String(unit.key).split(':')[1]);
+  const groups = (app.sections ?? [])
+    .map((section) => ({
+      id: section.id,
+      title: section.title,
+      children: units.filter((unit) => {
+        const page = pageOf(unit);
+        return (
+          Number.isFinite(page) &&
+          page >= (section.fromPage ?? 1) &&
+          page <= (section.toPage ?? Number.MAX_SAFE_INTEGER)
+        );
+      }),
+    }))
+    .filter((group) => group.children.length > 0);
+
+  const placed = new Set(groups.flatMap((group) => group.children.map((unit) => unit.key)));
+  const rest = units.filter((unit) => !placed.has(unit.key));
+  if (rest.length > 0) groups.push({ id: 'quiz:other-pages', title: 'Other pages', children: rest });
+  if (groups.length === 0 && units.length > 0) {
+    groups.push({ id: 'quiz:all-pages', title: 'Pages', children: units });
+  }
+  return groups;
+}
+
+function coverageGroup(app, view, group, countByKey, countSpans = []) {
+  const unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
+  const children = group.children;
+  const allOn = children.every((unit) => !view.deselected[unit.key]);
+  const open = Boolean(view.expanded[group.id]);
+
+  const head = el(
+    'div',
+    {
+      class: 'section-head',
+      onclick: () => {
+        view.expanded[group.id] = !open;
+        app.render();
+      },
+    },
+    el('span', { style: 'color:var(--text-faint);font-size:11px;', text: open ? '\u25be' : '\u25b8' }),
+    el('span', { class: 'section-title', text: group.title, title: group.title }),
+    el('button', {
+      class: 'link-btn',
+      text: allOn ? 'Unselect all' : 'Select all',
+      title: allOn
+        ? `Leave every ${unitWord} in this section out of the quiz`
+        : `Put every ${unitWord} in this section into the quiz`,
+      onclick: (event) => {
+        event.stopPropagation();
+        for (const unit of children) {
+          if (allOn) view.deselected[unit.key] = true;
+          else delete view.deselected[unit.key];
+        }
+        app.render();
+      },
+    })
+  );
+
+  const wrap = el('div', { class: 'section-item' }, head);
+
+  if (open) {
+    const body = el('div', { class: 'quiz-pages' });
+    for (const unit of children) {
+      const off = Boolean(view.deselected[unit.key]);
+      const count = countByKey.get(unit.key);
+      const rowKids = [
+        el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
+        el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
+        el('span', {
+          class: 'quiz-coverage-notes',
+          text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
+        }),
+      ];
+      if (count !== undefined) {
+        const countSpan = el('span', { class: 'quiz-coverage-count', text: `${count}Q` });
+        countSpans.push([unit.key, countSpan]);
+        rowKids.push(countSpan);
+      }
+      body.append(
+        el(
+          'div',
+          {
+            class: `quiz-page${off ? ' is-off' : ''}`,
+            title: off ? `Include this ${unitWord} in the quiz` : `Leave this ${unitWord} out of the quiz`,
+            onclick: () => {
+              if (off) delete view.deselected[unit.key];
+              else view.deselected[unit.key] = true;
+              app.render();
+            },
+          },
+          ...rowKids
+        )
+      );
+    }
+    wrap.append(body);
+  }
+
+  return wrap;
+}
+
+/** "1\u20133, 5, 8\u20139" from a list of page numbers. */
+function compressRanges(numbers) {
+  const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+  const parts = [];
+  let start = null;
+  let prev = null;
+  const flush = () => {
+    if (start !== null) parts.push(start === prev ? String(start) : `${start}\u2013${prev}`);
+  };
+  for (const n of sorted) {
+    if (start === null) {
+      start = n;
+      prev = n;
+    } else if (n === prev + 1) {
+      prev = n;
+    } else {
+      flush();
+      start = n;
+      prev = n;
+    }
+  }
+  flush();
+  return parts.join(', ');
+}
+
+/** One line saying which pages made the cut — shown under Create quiz. */
+function describeSelection(app, units, deselected) {
+  const pdf = app.viewer?.type === 'pdf';
+  const word = pdf ? 'page' : 'section';
+  const selected = units.filter((unit) => !deselected[unit.key]);
+  if (selected.length === 0) return `No ${word}s selected.`;
+  if (selected.length === units.length) {
+    return `All ${units.length} ${word}${units.length === 1 ? '' : 's'} selected.`;
+  }
+  if (pdf) {
+    const pages = selected
+      .map((unit) => Number(String(unit.key).split(':')[1]))
+      .filter((n) => Number.isFinite(n));
+    return `Pages ${compressRanges(pages)} selected.`;
+  }
+  const names = selected.map((unit) => unit.label);
+  const shown = names.slice(0, 3).join(', ');
+  return `Selected: ${shown}${names.length > 3 ? `, +${names.length - 3} more` : ''}.`;
+}
+
+/**
+ * Live quiz builds for the open reading, shown as cards at the top of the
+ * Quizzes list: "Generating quiz…" with a running question count and Stop.
+ */
+function renderGeneratingCards(app) {
+  const cards = [];
+  for (const [jobId, job] of app.quizJobs ?? []) {
+    if (job.libraryId !== state.doc?.libraryId) continue;
+    cards.push(
+      el(
+        'div',
+        { class: 'anno' },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: 'Generating quiz…',
+        }),
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: `${job.questionsDone ?? 0} of ${job.planned ?? 0} questions generated` }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Stop',
+            title: 'Stop building this quiz and discard it',
+            onclick: () => app.stopQuizJob(jobId),
+          })
+        )
+      )
+    );
+  }
+  return cards;
+}
+
 function renderHistory(app) {
   const quizzes = listQuizzes();
-  if (quizzes.length === 0) return el('div', {});
+  const generating = renderGeneratingCards(app);
+  if (quizzes.length === 0 && generating.length === 0) return el('div', {});
 
   const wrap = el(
     'div',
@@ -187,19 +452,23 @@ function renderHistory(app) {
     el('div', {
       style:
         'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin-bottom:8px;',
-      text: 'Earlier quizzes',
+      text: 'Quizzes',
     })
   );
+
+  for (const card of generating) wrap.append(card);
 
   for (const quiz of quizzes) {
     const best = (quiz.attempts ?? []).reduce(
       (top, attempt) => (top && top.right >= attempt.right ? top : attempt),
       null
     );
+    const progress = quiz.inProgress;
+    const answered = progress ? Object.keys(progress.answers ?? {}).length : 0;
     wrap.append(
       el(
         'div',
-        { class: 'anno', onclick: () => app.retakeQuiz(quiz.id) },
+        { class: 'anno quiz-card', onclick: () => (progress ? app.resumeQuiz(quiz.id) : app.retakeQuiz(quiz.id)) },
         el('p', {
           class: 'anno-quote',
           style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
@@ -209,16 +478,19 @@ function renderHistory(app) {
           'div',
           { class: 'anno-meta', style: 'padding-left:0;' },
           el('span', { text: relativeTime(quiz.createdAt) }),
-          best
-            ? el('span', { text: `best ${best.right}/${best.total}` })
-            : el('span', { text: 'not taken' }),
+          progress
+            ? el('span', { text: `${answered} of ${quiz.questions.length} answered` })
+            : best
+              ? el('span', { text: `best ${best.right}/${best.total}` })
+              : el('span', { text: 'not taken' }),
           el('div', { style: 'flex:1' }),
           el('button', {
             class: 'link-btn',
-            text: 'Take',
+            text: progress ? 'Resume' : 'Take',
             onclick: (event) => {
               event.stopPropagation();
-              app.retakeQuiz(quiz.id);
+              if (progress) app.resumeQuiz(quiz.id);
+              else app.retakeQuiz(quiz.id);
             },
           }),
           el('button', {
@@ -259,7 +531,12 @@ function renderTaking(quiz, view, handlers) {
       }),
       el('span', { class: 'tag', text: question.unitLabel, title: `From ${question.unitLabel}` }),
       el('div', { style: 'flex:1' }),
-      el('button', { class: 'link-btn', text: 'Leave', onclick: () => handlers.onLeave() })
+      el('button', {
+        class: 'link-btn',
+        text: 'Leave',
+        title: 'Leave — your progress is saved, resume anytime',
+        onclick: () => handlers.onLeave(),
+      })
     )
   );
 

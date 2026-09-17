@@ -3,6 +3,7 @@
 // version rather than only the newest, at the cost of a slightly larger bundle.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { buildIndex } from '../anchor/text.js';
+import { outlineSections } from '../pdfoutline.js';
 import { el } from '../util.js';
 import {
   isScannedPage,
@@ -343,60 +344,9 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
 
   let sectionsPromise = null;
 
-  async function resolveOutline() {
-    const outline = await pdf.getOutline();
-    if (!outline || outline.length === 0) return null;
-
-    const flat = [];
-    const walk = async (items, depth) => {
-      for (const item of items) {
-        let pageNumber = null;
-        try {
-          const dest =
-            typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest;
-          if (Array.isArray(dest) && dest[0]) {
-            pageNumber = (await pdf.getPageIndex(dest[0])) + 1;
-          }
-        } catch {
-          pageNumber = null;
-        }
-        if (pageNumber) flat.push({ title: item.title.trim(), page: pageNumber, depth });
-        if (item.items?.length && depth < 1) await walk(item.items, depth + 1);
-      }
-    };
-    await walk(outline, 0);
-
-    flat.sort((a, b) => a.page - b.page);
-    if (flat.length === 0) return null;
-
-    return flat.map((item, i) => ({
-      id: `outline:${i}:${item.page}`,
-      title: item.title || `Page ${item.page}`,
-      fromPage: item.page,
-      toPage: i + 1 < flat.length ? Math.max(item.page, flat[i + 1].page - 1) : pdf.numPages,
-      scope: `page:${item.page}`,
-    }));
-  }
-
-  function pageChunks() {
-    const size = pdf.numPages <= 12 ? 1 : Math.ceil(pdf.numPages / 12);
-    const out = [];
-    for (let start = 1; start <= pdf.numPages; start += size) {
-      const end = Math.min(pdf.numPages, start + size - 1);
-      out.push({
-        id: `pages:${start}-${end}`,
-        title: start === end ? `Page ${start}` : `Pages ${start}–${end}`,
-        fromPage: start,
-        toPage: end,
-        scope: `page:${start}`,
-      });
-    }
-    return out;
-  }
-
   function getSections() {
     if (!sectionsPromise) {
-      sectionsPromise = (async () => (await resolveOutline()) ?? pageChunks())();
+      sectionsPromise = outlineSections(pdf);
     }
     return sectionsPromise;
   }
