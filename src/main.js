@@ -606,14 +606,16 @@ function openQuizDialog(entry) {
     let doc;
     try {
       doc = await window.api.loadDocument(entry.id);
-    } catch {
+    } catch (err) {
+      console.warn('[quiz dialog] could not load document for outline:', err);
       return [];
     }
     if (doc.docType !== 'pdf' || !doc.bytes) return [];
     let sections;
     try {
       sections = await outlineSectionsForBytes(doc.bytes);
-    } catch {
+    } catch (err) {
+      console.warn('[quiz dialog] outline extraction failed:', err);
       return [];
     }
     const compact = sections.map((section) => ({
