@@ -155,6 +155,7 @@ const app = {
   toggleNotes,
   openFolder,
   closeFolder,
+  openLibraryContextMenu,
   renameFolder,
   editFolderReadings,
   removeReadingFromFolder,
@@ -167,6 +168,8 @@ const app = {
   stopFolderQuizJob,
   retakeFolderQuiz,
   removeFolderQuiz,
+  openReadingQuiz,
+  loadFolderReadingQuizzes,
   renderFolderQuizRunner,
   quizPreview,
   startQuizGeneration,
@@ -1375,6 +1378,39 @@ async function removeFolderQuiz(quizId) {
     toast(`Could not delete the quiz: ${err.message}`, 'error', 8000);
   }
   render();
+}
+
+/**
+ * Every quiz belonging to every reading in the folder, newest first.
+ * Read from each reading's sidecar and cached on the view; the cache is
+ * dropped when a reading quiz finishes while the folder is open.
+ */
+async function loadFolderReadingQuizzes() {
+  const view = app.folderView;
+  if (!view) return;
+  const out = [];
+  for (const reading of view.aggregate?.readings ?? []) {
+    try {
+      const sidecar = await window.api.readSidecar(reading.id);
+      for (const quiz of sidecar?.quizzes ?? []) {
+        out.push({ readingId: reading.id, readingName: reading.name, quiz });
+      }
+    } catch {
+      // An unreadable sidecar just contributes no quizzes.
+    }
+  }
+  out.sort((a, b) => String(b.quiz.createdAt ?? '').localeCompare(String(a.quiz.createdAt ?? '')));
+  if (app.folderView === view) {
+    view.readingQuizzes = out;
+    render();
+  }
+}
+
+/** Open a reading and start (or resume) one of its quizzes there. */
+async function openReadingQuiz(readingId, quizId, resume = false) {
+  await openReadingFromFolder(readingId);
+  if (resume) app.resumeQuiz(quizId);
+  else app.retakeQuiz(quizId);
 }
 
 /** The folder quiz reuses the document quiz's taking/review screens. */
@@ -2676,6 +2712,10 @@ async function onQuizJobDone({ jobId, quiz, error }) {
     render();
     return;
   }
+
+  // A new reading quiz may belong to a folder that is open right now; drop
+  // the folder's cached reading-quiz list so the Quiz tab picks it up.
+  if (app.folderView?.readingQuizzes) app.folderView.readingQuizzes = null;
 
   const takeImmediately = wasTabJob && state.doc?.libraryId === job.libraryId && state.tab === 'quiz';
   if (takeImmediately) {

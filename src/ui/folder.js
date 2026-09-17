@@ -121,7 +121,14 @@ function renderReadings(host, app, view) {
     list.append(
       el(
         'li',
-        { onclick: () => app.openReadingFromFolder(reading.id) },
+        {
+          onclick: () => app.openReadingFromFolder(reading.id),
+          oncontextmenu: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            app.openLibraryContextMenu(event.clientX, event.clientY, reading);
+          },
+        },
         el('span', { class: 'doc-badge', text: reading.docType }),
         el(
           'div',
@@ -889,7 +896,25 @@ function folderReadingGroup(app, view, reading, plan, countSpans) {
 function renderFolderQuizHistory(app, view) {
   const liveJobs = [...(app.folderQuizJobs ?? [])].filter(([, job]) => job.folderId === view.id);
   const history = view.quizzes ?? [];
-  if (liveJobs.length === 0 && history.length === 0) return el('div', {});
+
+  // Every reading's own quizzes join the folder's list, each one attributed
+  // to its reading. Sidecars are read lazily and cached on the view.
+  if (!view.readingQuizzes && !view.readingQuizzesLoading) {
+    view.readingQuizzesLoading = true;
+    app.loadFolderReadingQuizzes().finally(() => {
+      if (app.folderView === view) view.readingQuizzesLoading = false;
+    });
+  }
+  const readingQuizzes = view.readingQuizzes ?? [];
+
+  if (
+    liveJobs.length === 0 &&
+    history.length === 0 &&
+    readingQuizzes.length === 0 &&
+    !view.readingQuizzesLoading
+  ) {
+    return el('div', {});
+  }
 
   const wrap = el(
     'div',
@@ -962,6 +987,48 @@ function renderFolderQuizHistory(app, view) {
             onclick: (event) => {
               event.stopPropagation();
               app.removeFolderQuiz(item.id);
+            },
+          })
+        )
+      )
+    );
+  }
+
+  for (const { readingId, readingName, quiz } of readingQuizzes) {
+    const best = (quiz.attempts ?? []).reduce(
+      (top, attempt) => (top && top.right >= attempt.right ? top : attempt),
+      null
+    );
+    const progress = quiz.inProgress;
+    const answered = progress ? Object.keys(progress.answers ?? {}).length : 0;
+    wrap.append(
+      el(
+        'div',
+        {
+          class: 'anno',
+          onclick: () => app.openReadingQuiz(readingId, quiz.id, Boolean(progress)),
+        },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: `${quiz.questions.length} questions · from \u201c${readingName}\u201d`,
+        }),
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: relativeTime(quiz.createdAt) }),
+          progress
+            ? el('span', { text: `${answered} of ${quiz.questions.length} answered` })
+            : best
+              ? el('span', { text: `best ${best.right}/${best.total}` })
+              : el('span', { text: 'not taken' }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: progress ? 'Resume' : 'Take',
+            onclick: (event) => {
+              event.stopPropagation();
+              app.openReadingQuiz(readingId, quiz.id, Boolean(progress));
             },
           })
         )
