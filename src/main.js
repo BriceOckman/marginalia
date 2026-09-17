@@ -19,6 +19,7 @@ import {
   getSectionSummary,
   getConversation,
   upsertConversation,
+  persist,
   persistNow,
   getQuiz,
   recordAttempt,
@@ -544,6 +545,24 @@ function openBackgroundStudyDialog(entry) {
  * open or not. Confirming starts a background quiz job; a toast announces
  * the finished quiz.
  */
+/**
+ * Remember the PDF outline in the sidecar so the library's "Generate quiz…"
+ * dialog can group pages under their section headers without opening the
+ * reading. The outline is only trusted while the file's content hash matches
+ * the one it was captured under.
+ */
+function cacheOutline(sections) {
+  if (state.doc?.docType !== 'pdf' || !state.sidecar) return;
+  state.sidecar.document.outline = (sections ?? []).map((section) => ({
+    id: section.id,
+    title: section.title,
+    fromPage: section.fromPage,
+    toPage: section.toPage,
+  }));
+  state.sidecar.document.outlineHash = state.sidecar.document.contentHash ?? null;
+  persist();
+}
+
 function openQuizDialog(entry) {
   if (!requireKey()) return;
   const isOpen = state.doc?.libraryId === entry.id;
@@ -701,7 +720,13 @@ function openQuizDialog(entry) {
         const sidecar = await window.api.readSidecar(entry.id);
         st.units = unitsFromAnnotations(sidecar.annotations ?? []);
         st.unitWord = sidecar.document?.docType === 'pdf' ? 'page' : 'section';
-        st.groups = dialogGroups(st.units, []);
+        // Group pages under their section headers like the quiz tab does,
+        // using the outline cached when the reading was last opened.
+        const outline = sidecar.document?.outline ?? [];
+        const fresh =
+          outline.length > 0 &&
+          (sidecar.document?.outlineHash ?? null) === (sidecar.document?.contentHash ?? null);
+        st.groups = dialogGroups(st.units, fresh ? outline : []);
       }
       if (st.groups.length > 0) st.expanded[st.groups[0].id] = true;
     } catch (err) {
@@ -1518,6 +1543,7 @@ async function openEntry(libraryId) {
       .getSections()
       .then((sections) => {
         app.sections = sections;
+        cacheOutline(sections);
         if (state.tab === 'summary') render();
         // HTML/DOCX have no pages, so study section by section from the top.
         if (doc.docType !== 'pdf') app.autoStudy?.enqueueAll(htmlUnits(sections));
