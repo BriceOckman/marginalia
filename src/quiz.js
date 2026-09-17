@@ -5,7 +5,10 @@
  * whether auto-study made it or you did. Questions are generated one unit at a
  * time (a PDF page, or a heading section of an HTML/DOCX document), which is
  * what makes "never leave out a unit" structurally true rather than a hope:
- * each annotated unit gets its own request and at least one question.
+ * each annotated unit gets its own request and at least one question. The
+ * per-unit requests run with bounded parallelism (see buildQuizSlots) so a
+ * many-unit quiz does not build single-file; the main process gives quiz
+ * traffic its own lane so it never queues behind background study work.
  */
 import { state, saveQuiz } from './store.js';
 import { planQuiz } from './quizplan.js';
@@ -110,22 +113,12 @@ export async function createFolderQuiz({ plan, readings, folderName, onProgress 
     for (const unit of reading.units) slots.push({ reading, unit });
   }
 
-  const questions = [];
-  const missed = [];
-  let model = null;
-
-  for (const [index, slot] of slots.entries()) {
-    onProgress?.({ done: index, total: slots.length, label: `${slot.reading.name} · ${slot.unit.label}` });
-
-    const source = byId.get(slot.reading.id);
-    const unit = (source?.units ?? []).find((candidate) => candidate.key === slot.unit.key);
-    if (!unit) {
-      missed.push({ readingId: slot.reading.id, key: slot.unit.key, label: slot.unit.label, reason: 'notes not found' });
-      continue;
-    }
-
-    try {
-      // eslint-disable-next-line no-await-in-loop
+  const outcomes = await buildQuizSlots(
+    slots,
+    async (slot) => {
+      const source = byId.get(slot.reading.id);
+      const unit = (source?.units ?? []).find((candidate) => candidate.key === slot.unit.key);
+      if (!unit) throw new Error('notes not found');
       const result = await window.api.ai.quiz({
         docTitle: source.name,
         unitKey: `${slot.reading.id}::${unit.key}`,
@@ -133,25 +126,38 @@ export async function createFolderQuiz({ plan, readings, folderName, onProgress 
         notes: unit.notes.map((note) => ({ text: note.text, note: note.note, kind: note.kind })),
         count: slot.unit.count,
       });
-      model = model ?? result.model;
-      questions.push(
-        ...result.questions.map((question, n) => ({
-          id: `${slot.reading.id}:${unit.key}:${n}`,
-          unitKey: `${slot.reading.id}::${unit.key}`,
-          unitLabel: `${source.name} — ${unit.label}`,
-          readingId: slot.reading.id,
-          readingName: source.name,
-          prompt: question.prompt,
-          choices: question.choices,
-          answerIndex: question.answerIndex,
-          explanation: question.explanation,
-          sourceIds: unit.notes.map((note) => note.id),
-        }))
-      );
-    } catch (err) {
-      console.error('[folder quiz]', slot.reading.id, unit.key, err);
-      missed.push({ readingId: slot.reading.id, key: unit.key, label: slot.unit.label, reason: err.message });
+      return { slot, source, unit, result };
+    },
+    { onProgress }
+  );
+
+  const questions = [];
+  const missed = [];
+  let model = null;
+
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    const { slot } = outcome;
+    if (outcome.error) {
+      missed.push({ readingId: slot.reading.id, key: slot.unit.key, label: slot.unit.label, reason: outcome.error.message });
+      continue;
     }
+    const { source, unit, result } = outcome;
+    model = model ?? result.model;
+    questions.push(
+      ...result.questions.map((question, n) => ({
+        id: `${slot.reading.id}:${unit.key}:${n}`,
+        unitKey: `${slot.reading.id}::${unit.key}`,
+        unitLabel: `${source.name} — ${unit.label}`,
+        readingId: slot.reading.id,
+        readingName: source.name,
+        prompt: question.prompt,
+        choices: question.choices,
+        answerIndex: question.answerIndex,
+        explanation: question.explanation,
+        sourceIds: unit.notes.map((note) => note.id),
+      }))
+    );
   }
 
   onProgress?.({ done: slots.length, total: slots.length, label: null });
@@ -202,6 +208,52 @@ export function previewQuiz(viewer, sections, requested, excludedKeys = null) {
 }
 
 /**
+ * How many quiz units build at once. Every unit still gets its own model
+ * request — the "never leave out a unit" invariant is untouched — but the
+ * requests fly in parallel instead of single file.
+ */
+const QUIZ_CONCURRENCY = 3;
+
+/**
+ * Run one model request per slot with bounded parallelism, reporting
+ * ({done,total,label}) as each slot *finishes*. Outcomes come back in slot
+ * order: { slot, ...buildOne's result }, or { slot, error } for a failed
+ * slot. A slot the pool never reached (aborted mid-build) leaves its outcome
+ * empty.
+ */
+async function buildQuizSlots(slots, buildOne, { onProgress, signal } = {}) {
+  const outcomes = new Array(slots.length);
+  let cursor = 0;
+  let finished = 0;
+
+  // Folders shape their slots as { reading, unit }; documents as plan slots.
+  const slotLabel = (slot) =>
+    slot.label ?? (slot.unit ? `${slot.reading.name} · ${slot.unit.label}` : null);
+
+  async function worker() {
+    while (true) {
+      if (signal?.aborted) return;
+      const index = cursor++;
+      if (index >= slots.length) return;
+      const slot = slots[index];
+      try {
+        outcomes[index] = await buildOne(slot);
+      } catch (err) {
+        console.error('[quiz] slot failed', err);
+        outcomes[index] = { slot, error: err };
+      }
+      finished += 1;
+      onProgress?.({ done: finished, total: slots.length, label: slotLabel(slot) });
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(QUIZ_CONCURRENCY, slots.length) }, () => worker())
+  );
+  return outcomes;
+}
+
+/**
  * Generate a quiz and save it to the sidecar.
  *
  * @param opts.onProgress ({done,total,label}) => void
@@ -213,18 +265,11 @@ export async function createQuiz({ viewer, sections, requested, excludedKeys = n
   if (plan.allocation.length === 0) return null;
 
   const byKey = new Map(included.map((unit) => [unit.key, unit]));
-  const questions = [];
-  const missed = [];
-  let model = null;
-  let dropped = 0;
 
-  for (const [index, slot] of plan.allocation.entries()) {
-    if (signal?.aborted) break;
-    onProgress?.({ done: index, total: plan.allocation.length, label: slot.label });
-
-    const unit = byKey.get(slot.key);
-    try {
-      // eslint-disable-next-line no-await-in-loop
+  const outcomes = await buildQuizSlots(
+    plan.allocation,
+    async (slot) => {
+      const unit = byKey.get(slot.key);
       const result = await window.api.ai.quiz({
         docTitle: state.doc.name,
         unitKey: unit.key,
@@ -232,27 +277,40 @@ export async function createQuiz({ viewer, sections, requested, excludedKeys = n
         notes: unit.notes.map((note) => ({ text: note.text, note: note.note, kind: note.kind })),
         count: slot.count,
       });
+      return { slot, unit, result };
+    },
+    { onProgress, signal }
+  );
 
-      model = model ?? result.model;
-      dropped += result.dropped ?? 0;
+  const questions = [];
+  const missed = [];
+  let model = null;
+  let dropped = 0;
 
-      const usable = result.questions.map((question, n) => ({
-        id: `${unit.key}:${n}`,
-        unitKey: unit.key,
-        unitLabel: unit.label,
-        prompt: question.prompt,
-        choices: question.choices,
-        answerIndex: question.answerIndex,
-        explanation: question.explanation,
-        sourceIds: unit.notes.map((note) => note.id),
-      }));
-
-      if (usable.length === 0) missed.push({ key: unit.key, label: unit.label, reason: 'no usable questions' });
-      questions.push(...usable);
-    } catch (err) {
-      console.error('[quiz]', unit.key, err);
-      missed.push({ key: unit.key, label: unit.label, reason: err.message });
+  for (const outcome of outcomes) {
+    if (!outcome) continue; // aborted before this slot started
+    const { slot } = outcome;
+    if (outcome.error) {
+      missed.push({ key: slot.key, label: slot.label, reason: outcome.error.message });
+      continue;
     }
+    const { unit, result } = outcome;
+    model = model ?? result.model;
+    dropped += result.dropped ?? 0;
+
+    const usable = result.questions.map((question, n) => ({
+      id: `${unit.key}:${n}`,
+      unitKey: unit.key,
+      unitLabel: unit.label,
+      prompt: question.prompt,
+      choices: question.choices,
+      answerIndex: question.answerIndex,
+      explanation: question.explanation,
+      sourceIds: unit.notes.map((note) => note.id),
+    }));
+
+    if (usable.length === 0) missed.push({ key: unit.key, label: unit.label, reason: 'no usable questions' });
+    questions.push(...usable);
   }
 
   onProgress?.({ done: plan.allocation.length, total: plan.allocation.length, label: null });

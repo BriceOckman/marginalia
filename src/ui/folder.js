@@ -636,7 +636,7 @@ function renderQuiz(host, app, view) {
         { style: 'padding:8px 0;' },
         thinkingIndicator(
           progress?.label
-            ? `Writing questions on ${progress.label} (${progress.done + 1} of ${progress.total})`
+            ? `Writing questions on ${progress.label} (${progress.done} of ${progress.total})`
             : 'Writing questions'
         )
       )
