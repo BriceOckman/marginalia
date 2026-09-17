@@ -20,14 +20,6 @@ export const KNOWN_LABELS = ['person', 'event', 'document', 'term'];
 /** Tags that say how a card was made, not what it is about. */
 const SYSTEM_TAGS = new Set(['auto', 'vocab', 'fact', 'merged', 'card', 'quote']);
 
-/**
- * On a highlight, auto-study's own words are left alone entirely — both the
- * ones that say where it came from and the kind it found ("vocab", "person").
- * A highlight's label is therefore only ever a word the reader chose, shown
- * beside the "vocab" chip rather than instead of it.
- */
-const HIGHLIGHT_KEPT = new Set([...SYSTEM_TAGS, ...KNOWN_LABELS]);
-
 /** A chip has to stay a chip: long enough for "amendment", short of an essay. */
 export const MAX_LABEL_LENGTH = 24;
 
@@ -84,44 +76,86 @@ export function withLabel(tags, label) {
 
 
 /* ------------------------------------------------------------------ */
-/* The same idea on a highlight                                        */
+/* The same idea on a highlight, where there can be several            */
 /* ------------------------------------------------------------------ */
 
-/** The reader's own label on a highlight, or null. */
-export function highlightLabelOf(annotation) {
-  const tags = Array.isArray(annotation?.tags) ? annotation.tags : [];
-  const own = tags.find(
-    (tag) => typeof tag === 'string' && tag.trim() && !HIGHLIGHT_KEPT.has(tag.toLowerCase())
-  );
-  return own ? normalizeLabel(own) || null : null;
-}
-
 /**
- * A highlight's tags with the reader's label set, or removed when empty.
- * Everything auto-study wrote survives, so labelling a vocabulary highlight
- * "exam" leaves it a vocabulary highlight of a person.
+ * Tags that are not labels at all: they record how the highlight was made,
+ * never what it is about, and are neither shown nor editable.
  */
-export function withHighlightLabel(tags, label) {
+const PROVENANCE_TAGS = new Set(['auto', 'merged']);
+
+/**
+ * Every label on a highlight, in the order it carries them.
+ *
+ * A highlight can hold more than one — auto-study's "vocab" and the kind it
+ * found, plus whatever the reader adds — and all of them are editable, so a
+ * word auto-study chose can be changed or taken off like any other.
+ */
+export function highlightLabels(annotation) {
+  const tags = Array.isArray(annotation?.tags) ? annotation.tags : [];
+  const seen = new Set();
+  const labels = [];
+  for (const tag of tags) {
+    if (typeof tag !== 'string' || !tag.trim()) continue;
+    if (PROVENANCE_TAGS.has(tag.toLowerCase())) continue;
+    const label = normalizeLabel(tag);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    labels.push(label);
+  }
+  return labels;
+}
+
+/** The highlight's tags with `labels` as its labels, provenance untouched. */
+export function withHighlightLabels(tags, labels) {
   const existing = Array.isArray(tags) ? tags : [];
-  const next = normalizeLabel(label);
-  const kept = existing.filter(
-    (tag) => typeof tag === 'string' && tag.trim() && HIGHLIGHT_KEPT.has(tag.toLowerCase())
+  const provenance = existing.filter(
+    (tag) => typeof tag === 'string' && PROVENANCE_TAGS.has(tag.toLowerCase())
   );
-  return next ? [...kept, next] : kept;
+  const seen = new Set();
+  const clean = [];
+  for (const label of labels ?? []) {
+    const next = normalizeLabel(label);
+    if (!next || seen.has(next)) continue;
+    seen.add(next);
+    clean.push(next);
+  }
+  return [...provenance, ...clean];
 }
 
 /**
- * Labels already in use in this reading, most used first — offered as one
- * click each in the picker, so a word typed once is never typed twice.
+ * Change one label into another, keeping its place in the row. An empty
+ * replacement removes it, which is how "vocab" comes off.
+ */
+export function replaceHighlightLabel(tags, previous, next) {
+  const was = normalizeLabel(previous);
+  const now = normalizeLabel(next);
+  const labels = highlightLabels({ tags });
+  const at = labels.indexOf(was);
+  if (at === -1) return withHighlightLabels(tags, now ? [...labels, now] : labels);
+  const updated = now ? [...labels.slice(0, at), now, ...labels.slice(at + 1)] : labels.filter((_, i) => i !== at);
+  return withHighlightLabels(tags, updated);
+}
+
+/** Add a label, or do nothing when it is already there. */
+export function addHighlightLabel(tags, label) {
+  return withHighlightLabels(tags, [...highlightLabels({ tags }), label]);
+}
+
+/**
+ * Labels the reader has used in this reading, most used first — offered as
+ * one click each, so a word typed once is never typed twice. Auto-study's own
+ * vocabulary is always offered separately, so it is left out here.
  *
  * @param items  annotations and/or cards
  */
 export function suggestLabels(items = [], limit = 6) {
   const counts = new Map();
   for (const item of items) {
-    const label = highlightLabelOf(item) ?? labelOf(item);
-    if (!label || KNOWN_LABELS.includes(label)) continue;
-    counts.set(label, (counts.get(label) ?? 0) + 1);
+    const labels = Array.isArray(item?.tags) ? highlightLabels(item) : [];
+    const own = labels.filter((label) => !isKnownLabel(label) && label !== 'vocab' && label !== 'fact');
+    for (const label of own) counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

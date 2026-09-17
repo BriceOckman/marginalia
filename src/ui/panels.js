@@ -15,8 +15,9 @@ import {
   isKnownLabel,
   withLabel,
   KNOWN_LABELS,
-  highlightLabelOf,
-  withHighlightLabel,
+  highlightLabels,
+  replaceHighlightLabel,
+  addHighlightLabel,
   suggestLabels,
 } from '../cardlabel.js';
 import { openLabelMenu } from './labelmenu.js';
@@ -227,10 +228,7 @@ function noteCard(annotation, app) {
   }
 
   const meta = el('div', { class: 'anno-meta' });
-  for (const tag of annotation.tags ?? []) {
-    if (tag === 'vocab') meta.append(el('span', { class: `tag ${tag}`, text: tag }));
-  }
-  meta.append(highlightLabelPicker(annotation, app));
+  for (const node of highlightLabelChips(annotation, app)) meta.append(node);
   if (annotation.pageLabel) meta.append(el('span', { text: annotation.pageLabel }));
   meta.append(el('span', { text: relativeTime(annotation.createdAt) }));
   if (status === 'missing') {
@@ -546,34 +544,62 @@ function labelPicker(card, app) {
 }
 
 /**
- * The same chip on a highlight. Auto-study's own words are left alone — a
- * vocabulary highlight keeps its "vocab" chip and its kind — and this is the
- * reader's own label beside them, for whatever they sort their reading by:
- * "exam", "quote", "ask in class". Independent of the card the highlight may
- * have made: relabelling one does not touch the other.
+ * A highlight's labels, each one a chip you can click.
+ *
+ * Every label is editable, auto-study's included: "vocab" and the kind it
+ * found are chips like any other, so a word the model chose can be changed or
+ * taken off. A trailing chip adds one. Only how the highlight was made
+ * ("auto") is left out — that is not a label, and nothing shows it.
+ *
+ * Independent of the card the highlight may have produced: relabelling one
+ * never touches the other.
  */
-function highlightLabelPicker(annotation, app) {
-  const label = highlightLabelOf(annotation);
-  const chip = el('button', {
-    class: label ? 'card-kind card-kind-btn is-own' : 'card-kind card-kind-btn is-unset',
-    type: 'button',
-    text: label ?? '+ label',
-    title: label ? `Labelled “${label}” — click to change it` : 'Label this highlight',
+function highlightLabelChips(annotation, app) {
+  const labels = highlightLabels(annotation);
+
+  // The quick picks: auto-study's own vocabulary, then the words already used
+  // in this reading. A label the highlight already carries is not offered
+  // again, except as the one being edited.
+  const quickFor = (current) => {
+    const used = suggestLabels([...(state.sidecar?.annotations ?? []), ...(state.sidecar?.flashcards ?? [])]);
+    return ['vocab', ...KNOWN_LABELS, ...used].filter(
+      (label, index, all) => all.indexOf(label) === index && (label === current || !labels.includes(label))
+    );
+  };
+
+  const chips = labels.map((label) => {
+    const chip = el('button', {
+      class: `tag card-kind-btn ${label === 'vocab' ? 'vocab' : isKnownLabel(label) ? `is-${label}` : 'is-own'}`,
+      type: 'button',
+      text: label,
+      title: `Labelled “${label}” — click to change or remove it`,
+    });
+    chip.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openLabelMenu(chip, { current: label, quick: quickFor(label) }, (next) => {
+        updateAnnotation(annotation.id, { tags: replaceHighlightLabel(annotation.tags, label, next) });
+        app.render();
+      });
+    });
+    return chip;
   });
-  chip.addEventListener('click', (event) => {
+
+  const add = el('button', {
+    class: 'tag card-kind-btn is-unset',
+    type: 'button',
+    text: labels.length ? '+' : '+ label',
+    title: 'Label this highlight',
+  });
+  add.addEventListener('click', (event) => {
     event.stopPropagation();
-    // The words already used in this reading, so one that has been typed once
-    // is one click from then on.
-    const used = suggestLabels([
-      ...(state.sidecar?.annotations ?? []),
-      ...(state.sidecar?.flashcards ?? []),
-    ]);
-    openLabelMenu(chip, { current: label, quick: used, placeholder: 'e.g. exam, quote…' }, (next) => {
-      updateAnnotation(annotation.id, { tags: withHighlightLabel(annotation.tags, next) });
+    openLabelMenu(add, { current: null, quick: quickFor(null), placeholder: 'e.g. exam, quote…' }, (next) => {
+      if (!next) return;
+      updateAnnotation(annotation.id, { tags: addHighlightLabel(annotation.tags, next) });
       app.render();
     });
   });
-  return chip;
+
+  return [...chips, add];
 }
 
 function cardItem(card, app, tokens = []) {

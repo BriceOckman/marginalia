@@ -355,16 +355,23 @@ The phrase list, the substance check and the length check are plain functions in
 
 #### Labelling a highlight
 
-A highlight carries a label the same way a card does: the **+ label** chip in its row on the
-Highlights tab opens the same picker, and what you type sits in the margin list beside whatever
-auto-study put there. Anything you like — *exam*, *quote*, *ask in class* — and a word you have
-used once in this reading is offered back as a single click from then on.
+Every word on a highlight is a chip you can click, **auto-study's included**. A vocabulary
+highlight arrives labelled *vocab* and with the kind it was found as (*person*); clicking either
+opens the picker, where you can change it to something else or remove it outright. The chip at the
+end of the row adds another, so a highlight can carry as many labels as you want — *exam*,
+*quote*, *ask in class* — or none at all.
 
-Auto-study's own words are left exactly alone. A vocabulary highlight keeps its **vocab** chip and
-the kind it was found as, and your label sits next to them rather than replacing either; clearing
-your label leaves the highlight as auto-study made it. A highlight and the card it produced are
-labelled **independently** — they are about the same term, but you may well want to sort your
-reading by one thing and your deck by another.
+The picker offers auto-study's own vocabulary as one click each, then the words you have already
+used in this reading, most used first, so a label typed once is never typed twice. A label the
+highlight already carries isn't offered again. The only thing that is never a label, and never
+shown, is how the highlight was made.
+
+Removing *vocab* genuinely un-marks the term: that tag is what auto-study reads to know a term is
+already covered, so a later **Study again** may highlight and card it afresh. That is the point —
+removal is how you tell it the model got one wrong.
+
+A highlight and the card it produced are labelled **independently** — they are about the same
+term, but you may well want to sort your reading by one thing and your deck by another.
 
 #### Labelling a card
 
