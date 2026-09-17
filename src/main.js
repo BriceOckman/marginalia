@@ -51,7 +51,16 @@ import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/pa
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
 import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
-import { HIGHLIGHT_TYPES, DEFAULT_TYPE, colorForType, typeOf, typePatch, customTypesUsed } from './hltypes.js';
+import {
+  HIGHLIGHT_TYPES,
+  DEFAULT_TYPE,
+  CUSTOM_COLOR,
+  colorForType,
+  typeOf,
+  typePatch,
+  customTypesUsed,
+} from './hltypes.js';
+import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -198,7 +207,8 @@ async function boot() {
 /**
  * The selection toolbar offers types, not colors: highlighting something is
  * saying what it is, and the color follows from that. Keys 1-3 are the same
- * three, in the same order.
+ * three, in the same order, and 4 is the one at the end — "…", for a type of
+ * your own, which paints pink like every type you name.
  */
 function renderSwatches() {
   dom.swatches.replaceChildren();
@@ -212,6 +222,44 @@ function renderSwatches() {
     });
     dom.swatches.append(swatch);
   });
+
+  const own = el('button', {
+    class: 'swatch is-custom',
+    'data-color': CUSTOM_COLOR,
+    'data-type': '…',
+    title: `A type of your own (${HIGHLIGHT_TYPES.length + 1})`,
+  });
+  own.addEventListener('click', () => openCustomTypePicker(own));
+  dom.swatches.append(own);
+}
+
+/**
+ * Highlight as something of your own: the picker offers the types already
+ * named in this reading, and a box for a new one.
+ *
+ * The selection the toolbar captured is held onto here, because opening the
+ * picker takes focus out of the document and can clear it — what is being
+ * highlighted was decided when the toolbar appeared, not when the name is
+ * typed.
+ */
+function openCustomTypePicker(anchor) {
+  const pending = app.pendingSelection;
+  if (!pending) return;
+
+  openLabelMenu(
+    anchor,
+    {
+      current: null,
+      quick: customTypesUsed(state.sidecar?.annotations ?? []),
+      placeholder: 'name this highlight…',
+      swatch: true,
+    },
+    (type) => {
+      if (!type) return;
+      app.pendingSelection = pending;
+      commitHighlight(type);
+    }
+  );
 }
 
 /** The library screen: every document that has been imported, newest-opened first. */
@@ -1068,10 +1116,15 @@ function wireShortcuts() {
     } else if (event.key === 'Escape') {
       hideToolbar();
     } else if (!meta && app.pendingSelection && /^[1-9]$/.test(event.key)) {
-      const type = HIGHLIGHT_TYPES[Number(event.key) - 1];
+      const index = Number(event.key) - 1;
+      const type = HIGHLIGHT_TYPES[index];
       if (type) {
         event.preventDefault();
         commitHighlight(type.label);
+      } else if (index === HIGHLIGHT_TYPES.length) {
+        // The one at the end of the row: name it yourself.
+        event.preventDefault();
+        openCustomTypePicker(dom.swatches.querySelector('.swatch.is-custom') ?? dom.toolbar);
       }
     }
   });

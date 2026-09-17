@@ -1771,6 +1771,14 @@ select:focus {
   content: attr(data-type);
 }
 
+/* The one at the end: a type you name yourself, in the color kept for them. */
+.swatch.is-custom {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding-bottom: 6px;
+  line-height: 0.6;
+}
+
 .swatch:hover {
   border-color: var(--text-faint);
   color: var(--text);

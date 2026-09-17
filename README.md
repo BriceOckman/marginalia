@@ -66,8 +66,8 @@ the first time.
 
 ### Annotations
 
-Select any text to get a toolbar: the three highlight types, **Note**, **Card**, and **Explain**.
-Number keys `1`–`3` apply the types directly. A type is a color — see *What a highlight is* below.
+Select any text to get a toolbar: the three highlight types plus **…** for one of your own, and
+**Note**, **Card**, and **Explain**. Number keys `1`–`4` apply the types directly. A type is a color — see *What a highlight is* below.
 
 Highlights are stored as character offsets **plus** a text-quote selector — the exact text with
 about 48 characters of context on each side. On reopening, the app first checks whether the
@@ -365,8 +365,10 @@ yellow meant three weeks ago:
 | **quote** | purple | words worth keeping verbatim |
 | *your own* | pink | anything you name: *ask in class*, *exam*, *disagree* |
 
-Highlighting is choosing a type: the selection toolbar offers the three, keys `1`–`3` are the same
-three in the same order, and the **Note**, **Card** and **Explain** buttons make a *key point*.
+Highlighting is choosing a type: the selection toolbar offers the three, plus a fourth pink
+bubble — **…** — for a type of your own. It opens a small picker with the types you have already
+named in this reading, one click each, and a box for a new one. Keys `1`–`3` are the three, `4` is
+the pink one, and the **Note**, **Card** and **Explain** buttons make a *key point*.
 Clicking a highlight offers the same list, plus the types you have named yourself in this reading,
 so changing one is a click — and because the type is the color, **the passage repaints**. A
 highlight that stops being vocabulary stops being green.
@@ -618,6 +620,7 @@ so it returns at full width on a larger screen.
 | `⌘,` | Settings |
 | `⌘+` / `⌘-` | Zoom |
 | `1`–`3` | Highlight the selection as vocab / key point / quote |
+| `4` | Highlight it as a type of your own |
 | `Esc` | Dismiss the selection toolbar |
 | `⌘↵` | Commit a card edit |
 
