@@ -1661,8 +1661,8 @@ button.tag {
   cursor: pointer;
 }
 .section-goto:hover {
-  color: var(--text-dim);
-  text-decoration: underline;
+  color: var(--accent);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .section-body {
