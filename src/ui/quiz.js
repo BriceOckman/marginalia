@@ -207,11 +207,16 @@ function renderSetup(app, view) {
   countInput.addEventListener('change', () => {
     const raw = countInput.value.trim();
     const n = Number(raw);
-    app.quizView.requested = raw !== '' && Number.isFinite(n) ? n : plan.minimum;
+    app.quizView.requested = raw !== '' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : plan.minimum;
     view.pendingRequested = undefined;
-    countInput.value = String(app.quizView.requested);
 
     const next = app.quizPreview();
+    // The plan clamps to what the notes can support ("Lowered to 74"); the box
+    // shows the real total, not the wish. Untouched when nothing clamped, so a
+    // typed value survives while no pages are selected.
+    if (next.plan.clamped) app.quizView.requested = next.plan.total;
+    countInput.value = String(app.quizView.requested);
+
     const nextCounts = new Map(next.plan.allocation.map((slot) => [slot.key, slot.count]));
     for (const [key, span] of countSpans) {
       const c = nextCounts.get(key);
