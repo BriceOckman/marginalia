@@ -17,17 +17,14 @@ const units = (counts) =>
   }));
 
 /* ------------------------------------------------------------------ */
-/* Coverage: the rule is "never leave out a unit"                      */
+/* Coverage: no lower clamp — fewer questions than units is allowed    */
 /* ------------------------------------------------------------------ */
 
-test('every annotated unit gets at least one question, always', () => {
+test('the allocation always adds up to the reported total', () => {
   for (const counts of [[3], [1, 1], [5, 2, 9, 1], [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]]) {
     for (const requested of [0, 1, 3, 7, 12, 40, 500]) {
       const plan = planQuiz(units(counts), requested);
-      assert.equal(plan.allocation.length, counts.length, 'no unit is dropped');
-      for (const slot of plan.allocation) {
-        assert.ok(slot.count >= 1, `${slot.label} got ${slot.count} with requested=${requested}`);
-      }
+      assert.equal(plan.allocation.length, counts.length, 'no unit is dropped from the plan');
       assert.equal(
         plan.allocation.reduce((sum, slot) => sum + slot.count, 0),
         plan.total,
@@ -37,12 +34,33 @@ test('every annotated unit gets at least one question, always', () => {
   }
 });
 
-test('asking for fewer questions than there are units raises the count', () => {
+test('asking for fewer questions than there are units does not raise the count', () => {
   const plan = planQuiz(units([4, 4, 4, 4, 4]), 2);
-  assert.equal(plan.total, 5, 'one per unit is the floor');
-  assert.equal(plan.minimum, 5);
-  assert.equal(plan.clamped, 'raised');
-  assert.match(describePlan(plan), /Raised to 5/);
+  assert.equal(plan.total, 2, 'the request is honoured as-is');
+  assert.equal(plan.minimum, 1);
+  assert.equal(plan.clamped, null);
+  assert.equal(plan.covered, 2);
+  assert.match(describePlan(plan), /2 questions across the 2 most annotated of 5 parts/);
+});
+
+test('with fewer questions than units, the note-richest units are asked first', () => {
+  const plan = planQuiz(units([1, 9, 2, 7]), 2);
+  const byLabel = Object.fromEntries(plan.allocation.map((slot) => [slot.label, slot.count]));
+  assert.equal(byLabel['p. 2'], 1, 'most notes asked first');
+  assert.equal(byLabel['p. 4'], 1, 'second-most asked second');
+  assert.equal(byLabel['p. 1'], 0, 'note-poor unit skipped');
+  assert.equal(byLabel['p. 3'], 0, 'note-poor unit skipped');
+});
+
+test('at one question per unit and above, every unit is asked', () => {
+  for (const counts of [[3], [1, 1], [5, 2, 9, 1]]) {
+    for (const requested of [counts.length, counts.length + 2, 500]) {
+      const plan = planQuiz(units(counts), requested);
+      for (const slot of plan.allocation) {
+        assert.ok(slot.count >= 1, `${slot.label} got ${slot.count} with requested=${requested}`);
+      }
+    }
+  }
 });
 
 test('asking for more than the notes support lowers the count', () => {

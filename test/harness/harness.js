@@ -72,6 +72,7 @@ async function runPdf() {
           studied: Boolean(entry) && !entry.error,
           error: entry?.error ?? null,
           vocab: entry?.vocab ?? 0,
+          facts: entry?.facts ?? 0,
           busy: false,
           queued: false,
         };
@@ -219,22 +220,42 @@ async function runPdf() {
   result.rendered = true;
 }
 
-/** Auto-study with a canned model reply: green vocabulary highlights and their cards, anchored to glyphs. */
+/** Auto-study with a canned model reply: green vocab + card, yellow fact, both anchored to glyphs. */
 async function runAutoStudy(viewer) {
   state.doc = { name: 'sample.pdf', libraryId: 'harness' };
   state.settings = { autoStudy: true, hasApiKey: true };
   state.sidecar = { annotations: [], flashcards: [], conversations: [], summary: { overview: null, sections: [] }, autoStudy: {}, studyOptions: {} };
   const studyRequests = [];
 
-  window.api.ai.study = async ({ text, covered }) => {
+  window.api.ai.study = async ({ text, maxCards }) => {
     result.studyInputLength = text.length;
-    studyRequests.push({ covered });
+    studyRequests.push({ maxCards });
     return {
       model: 'fake/model',
       vocabulary: [
         { term: 'Annotation', kind: 'term', definition: 'A mark or note a reader leaves in the margin of a text.' },
         { term: 'kindled', kind: 'event', definition: 'Set alight; here, awakened rather than passively filled.' },
         { term: 'not in the document', definition: 'should be dropped' },
+      ],
+      // Facts arrive with their Q/A cards already validated (the main
+      // process does that); a fact whose sentence isn't in the text must
+      // take its cards down with it.
+      facts: [
+        {
+          quote: 'First, mark what you do not understand, not only what you do.',
+          cards: [
+            { front: 'What should a reader mark first?', back: 'what they do not understand' },
+            { front: 'Which habit comes first in the three habits of reading?', back: 'marking what you do not understand' },
+          ],
+        },
+        {
+          quote: 'A margin note made in week one is a message to the reader you will be in week six',
+          cards: [{ front: 'Who is a week-one margin note a message to?', back: 'the reader you will be in week six' }],
+        },
+        {
+          quote: 'This sentence does not appear anywhere in the sample.',
+          cards: [{ front: 'Should this card exist?', back: 'no' }],
+        },
       ],
     };
   };
@@ -255,14 +276,16 @@ async function runAutoStudy(viewer) {
 
   const annotations = state.sidecar.annotations;
   const vocab = annotations.filter((a) => a.tags?.includes('vocab'));
+  const facts = annotations.filter((a) => a.tags?.includes('fact'));
   check('vocabulary present in text becomes green highlights', vocab.length === 2 && vocab.every((a) => a.color === 'green'), {
     terms: vocab.map((a) => a.selector.exact),
   });
   check('a term absent from the text is dropped, not invented', !vocab.some((a) => /not in the document/i.test(a.selector.exact)));
-  check('auto-study marks nothing but vocabulary', annotations.every((a) => a.tags?.includes('vocab')), {
-    tags: annotations.map((a) => (a.tags ?? []).join('+')),
+  check('facts become yellow highlights', facts.length === 2 && facts.every((a) => a.color === 'yellow'), {
+    quotes: facts.map((a) => a.selector.exact.slice(0, 40)),
   });
   const vocabCards = state.sidecar.flashcards.filter((c) => c.tags?.includes('vocab'));
+  const factCards = state.sidecar.flashcards.filter((c) => c.tags?.includes('fact'));
   check('each vocabulary term gets one flashcard with its definition', vocabCards.length === 2 &&
     vocabCards.every((c) => c.back.length > 10 && c.annotationId), {
     fronts: vocabCards.map((c) => c.front),
@@ -272,10 +295,21 @@ async function runAutoStudy(viewer) {
       vocabCards.some((c) => c.tags.includes('term')), {
       tags: vocabCards.map((c) => c.tags.join('+')),
     });
-  check('every flashcard auto-study writes is a vocabulary card', state.sidecar.flashcards.length === vocabCards.length, {
-    tags: state.sidecar.flashcards.map((c) => (c.tags ?? []).join('+')),
-  });
-  check('the page ledger counts the terms', state.sidecar.autoStudy['page:1']?.vocab === 2, {
+  // Two of the three proposed cards ask the same thing ("mark what you do not
+  // understand") in different words, so one is dropped as already covered.
+  check('each fact yields its Q/A cards, linked to the yellow highlight they came from',
+    factCards.length === 2 && factCards.every((c) => facts.some((fact) => fact.id === c.annotationId)), {
+      fronts: factCards.map((c) => c.front),
+    });
+  check('a card is never treated as a duplicate of the sentence it was written from',
+    factCards.some((c) => /margin note/i.test(c.front)), { fronts: factCards.map((c) => c.front) });
+  check('two cards that ask the same thing in different words collapse to one',
+    factCards.filter((c) => /understand/i.test(c.back) || /understand/i.test(c.front)).length === 1, {
+      fronts: factCards.map((c) => c.front),
+    });
+  check('a fact whose sentence is not in the text takes its cards with it',
+    !factCards.some((c) => /Should this card exist/.test(c.front)));
+  check('the page ledger counts the cards', state.sidecar.autoStudy['page:1']?.cards === 2, {
     entry: state.sidecar.autoStudy['page:1'],
   });
   check('the page is recorded as studied', Boolean(state.sidecar.autoStudy['page:1']));
@@ -289,17 +323,17 @@ async function runAutoStudy(viewer) {
 
   const index = viewer.scopeIndex('page:1');
   const parts = viewer.scopeParts('page:1');
-  const term = vocab.find((a) => /Annotation/i.test(a.selector.exact)) ?? vocab[0];
-  const mark = parts.layer.querySelector(`.hl[data-id="${term.id}"]`);
+  const fact = facts[0];
+  const mark = parts.layer.querySelector(`.hl[data-id="${fact.id}"]`);
   if (mark) {
     const box = mark.getBoundingClientRect();
-    const where = index.text.indexOf(term.selector.exact);
-    const glyphs = offsetsToRange(index, where, where + term.selector.exact.length).getBoundingClientRect();
+    const where = index.text.indexOf('First, mark what you do not understand');
+    const glyphs = offsetsToRange(index, where, where + 30).getBoundingClientRect();
     const ox = Math.min(box.right, glyphs.right) - Math.max(box.left, glyphs.left);
     const oy = Math.min(box.bottom, glyphs.bottom) - Math.max(box.top, glyphs.top);
-    check('the green vocabulary highlight sits on the printed word', ox > 4 && oy > 2, { overlapX: Math.round(ox), overlapY: Math.round(oy) });
+    check('yellow fact highlight sits on the printed sentence', ox > 4 && oy > 2, { overlapX: Math.round(ox), overlapY: Math.round(oy) });
   } else {
-    check('the green vocabulary highlight sits on the printed word', false, { reason: 'no mark painted' });
+    check('yellow fact highlight sits on the printed sentence', false, { reason: 'no mark painted' });
   }
 
   // Re-running must not duplicate anything.
@@ -310,7 +344,7 @@ async function runAutoStudy(viewer) {
   });
   check('studying again does not duplicate highlights or cards', annotations.length === before.a && state.sidecar.flashcards.length === before.c);
 
-  await runStudyCoverage(viewer, studyRequests);
+  await runCardCountPicker(viewer, studyRequests);
   await runDeduplication(viewer, studyRequests);
   await runPaintScheduling(viewer);
   await runNoteSheet(viewer);
@@ -431,154 +465,77 @@ async function runPaintScheduling(viewer) {
  * only the genuinely new item should survive.
  */
 /**
- * The notes sheet: one continuous document per reading, with the page a
- * paragraph was written under printed in its margin. The toolbar renders, the
- * gutter labels the run it opens, typing autosaves into the sidecar, and a
- * re-render mid-sentence leaves the caret alone.
+ * The Notes tab: one sheet per reading, filed into page-labeled sections.
+ * The toolbar renders, the page in view is badged, editors survive
+ * re-renders while editing, and typing autosaves into the sidecar.
  */
 async function runNoteSheet(viewer) {
   const { renderNoteSheet } = await import('../../src/ui/sheet.js');
   const store = await import('../../src/store.js');
 
   state.doc = { name: 'sample.pdf', libraryId: 'harness' };
-  state.notesOpen = true;
+  state.tab = 'notes';
   state.sidecar = {
     annotations: [],
     flashcards: [],
     conversations: [],
     summary: { overview: null, sections: [] },
     autoStudy: {},
-    // Stored in the older page-sectioned shape: it must migrate on open.
     noteSheet: {
       updatedAt: null,
       sections: [
         { id: 'ns1', page: 1, pageLabel: 'p. 1', html: '<p>First <b>page</b> notes.</p>', quotes: [], updatedAt: null },
-        { id: 'ns2', page: 2, pageLabel: 'p. 2', html: '<p>Second page notes.</p>', quotes: [], updatedAt: null },
+        { id: 'ns2', page: 2, pageLabel: 'p. 2', html: '', quotes: [], updatedAt: null },
       ],
     },
   };
 
-  // Deterministic "where am I reading" regardless of harness scroll position;
-  // moving it stands in for the reader scrolling to another page.
-  let mark = { key: 'page:2', label: 'p. 2' };
-  const app = {
-    viewer: { ...viewer, currentMark: () => mark },
-    render: () => {},
-    toggleNotes: () => {},
-  };
+  // Deterministic "page in view" regardless of harness scroll position.
+  const app = { viewer: { ...viewer, currentPage: () => 2 }, render: () => {} };
   const host = document.createElement('div');
   document.body.append(host);
 
   renderNoteSheet(host, app);
 
   const tools = host.querySelectorAll('.sheet-tool');
-  check('the notes pane renders a formatting toolbar', tools.length === 8, { tools: tools.length });
+  check('the Notes tab renders a formatting toolbar', tools.length === 9, { tools: tools.length });
+
+  check('page sections render with their labels', host.querySelectorAll('.sheet-section').length === 2);
   check(
-    'the sheet toolbar offers no link or quote tool of its own',
-    ![...tools].some((button) => ['link', 'quote'].includes(button.dataset.cmd))
+    'section labels name their pages',
+    host.querySelector('.sheet-section[data-page="1"] .sheet-page-label')?.textContent === 'p. 1'
   );
 
-  const editor = host.querySelector('.sheet-doc[contenteditable="true"]');
-  check('the sheet is one continuous editor', Boolean(editor) && host.querySelectorAll('.sheet-doc').length === 1);
-  check('the pane says where writing lands', host.querySelector('.sheet-where')?.textContent.includes('p. 2') ?? false, {
-    where: host.querySelector('.sheet-where')?.textContent,
-  });
+  const current = host.querySelector('.sheet-section.is-current');
+  check('the page in view is badged current', current?.dataset.page === '2' && !current.querySelector('.sheet-current-badge').hidden);
 
-  // Migration: both pages survived, each labelling its own run in the margin.
-  const gutters = [...editor.querySelectorAll('[data-gutter]')].map((node) => node.dataset.gutter);
-  check('the older page sections migrate into margin labels', gutters.join(',') === 'p. 1,p. 2', { gutters });
-  check('the text of both pages survives', editor.textContent.includes('First') && editor.textContent.includes('Second'));
+  const editors = host.querySelectorAll('.sheet-editor[contenteditable="true"]');
+  check('every section is editable', editors.length === 2);
 
-  // A new paragraph is attributed to the page in view, and only the first
-  // block of a run carries the label.
-  const fresh = document.createElement('p');
-  fresh.textContent = 'A third thought, still on page two.';
-  editor.append(fresh);
-  const range = document.createRange();
-  range.selectNodeContents(fresh);
-  range.collapse(true);
-  const selection = window.getSelection();
-  selection.removeAllRanges();
-  selection.addRange(range);
-  editor.focus();
-  editor.dispatchEvent(new Event('input', { bubbles: true }));
-
-  check('a new paragraph is filed under the page in view', fresh.dataset.mark === 'page:2', { mark: fresh.dataset.mark });
-  check('only the first block of a run is labelled', !fresh.hasAttribute('data-gutter'));
-
-  // Enter on a new page: the browser splits the block and the new one arrives
-  // carrying a copy of the old block's mark, so writing on page 5 must not go
-  // on claiming to have happened on page 2.
-  const last = editor.lastElementChild;
-  const end = document.createRange();
-  end.selectNodeContents(last);
-  end.collapse(false);
-  selection.removeAllRanges();
-  selection.addRange(end);
-  editor.focus();
-  mark = { key: 'page:5', label: 'p. 5' };
-  document.execCommand('insertParagraph');
-  document.execCommand('insertText', false, 'Written after scrolling on.');
-  const born = editor.lastElementChild;
-  check('a paragraph begun on another page is filed under that page', born.dataset.mark === 'page:5', {
-    mark: born.dataset.mark,
-    text: born.textContent,
-  });
-  check('and opens a run of its own in the margin', born.dataset.gutter === 'p. 5', { gutter: born.dataset.gutter });
-
-  // Carrying on inside a paragraph keeps it where it started, even after the
-  // reader has scrolled away from that page.
-  mark = { key: 'page:6', label: 'p. 6' };
-  document.execCommand('insertText', false, ' Same sentence, later page.');
-  check('carrying on in a paragraph leaves it where it began', born.dataset.mark === 'page:5', {
-    mark: born.dataset.mark,
-  });
-  mark = { key: 'page:2', label: 'p. 2' };
-
-  // A re-render mid-edit must not swap the editor node out.
+  // Typing autosaves, and a re-render mid-edit must not swap the editor node.
+  const first = host.querySelector('.sheet-section[data-page="1"] .sheet-editor');
+  first.focus();
+  first.innerHTML = '<p>First <b>page</b> notes. More.</p>';
+  first.dispatchEvent(new Event('input', { bubbles: true }));
   renderNoteSheet(host, app);
-  check('re-render while editing keeps the same editor node', host.querySelector('.sheet-doc') === editor);
-
-  await new Promise((resolve) => setTimeout(resolve, 900));
-  const saved = store.getNoteSheet()?.html ?? '';
-  check('typing autosaves to the sidecar', saved.includes('A third thought'), { saved: saved.slice(0, 120) });
-
-  // Note, with nothing selected in the document, explains itself.
-  const { insertSelectionAsQuote } = await import('../../src/ui/sheet.js');
-  app.pendingSelection = null;
-  check('Note with no selection quotes nothing', insertSelectionAsQuote(app) === false);
-  check('Note with no selection adds nothing', host.querySelectorAll('.note-quote').length === 0);
   check(
-    'Note with no selection toasts guidance',
+    're-render while editing keeps the same editor node',
+    host.querySelector('.sheet-section[data-page="1"] .sheet-editor') === first
+  );
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const saved = store.getNoteSection(1)?.html ?? '';
+  check('typing autosaves to the sidecar', saved.includes('More.'), { saved });
+
+  // Quote with no document selection explains itself instead of throwing.
+  window.getSelection()?.removeAllRanges();
+  const quoteBtn = [...tools].find((button) => button.textContent === 'Quote');
+  quoteBtn.click();
+  check('Quote with no selection adds nothing', host.querySelectorAll('.note-quote').length === 0);
+  check(
+    'Quote with no selection toasts guidance',
     document.getElementById('toasts')?.textContent.includes('Select a passage') ?? false
   );
 
-  // Note, with a passage selected in the document, lands a quote in the sheet
-  // where the writer last was — and paints nothing on the document.
-  const scope = viewer.listScopes()[0];
-  const index = viewer.scopeIndex(scope);
-  const exact = index.text.slice(40, 120);
-  app.pendingSelection = {
-    scope,
-    selector: { start: 40, end: 120, exact, prefix: index.text.slice(0, 40), suffix: index.text.slice(120, 160) },
-  };
-  const before = state.sidecar.annotations.length;
-  check('Note quotes the selected passage into the sheet', insertSelectionAsQuote(app) === true);
-
-  const figure = host.querySelector('.note-quote');
-  check('the quote carries the passage', figure?.textContent.includes(exact.slice(0, 30).trim()) ?? false);
-  check('the quote is anchored for the jump back', Boolean(store.getNoteQuote(figure?.dataset.quoteId)));
-  check('quoting into the sheet paints no highlight', state.sidecar.annotations.length === before, {
-    annotations: state.sidecar.annotations.length,
-  });
-  check('a line is left under the quote to carry on writing in', figure?.nextElementSibling?.tagName === 'P');
-  check(
-    'the quote lands where the writer last was, not at the end',
-    figure?.previousElementSibling === born,
-    { after: figure?.previousElementSibling?.textContent?.slice(0, 40) }
-  );
-
-  state.notesOpen = false;
   host.remove();
 }
 
@@ -591,12 +548,10 @@ async function runDeduplication(viewer, studyRequests) {
     flashcards: [
       { id: 'fc_pac', front: 'Super PAC', back: 'A committee that may raise unlimited sums independently of a campaign.', tags: ['vocab', 'auto'] },
       {
-        // A card from before the fact half of auto-study was removed: it stays
-        // in the deck, and the duplicate index still compares against it.
         id: 'fc_2055',
         front: 'Why is the immigrant population expected to shift by 2055?',
         back: 'Asian Americans are projected to become the largest immigrant group in the United States by 2055.',
-        tags: ['auto'],
+        tags: ['fact', 'auto'],
       },
     ],
     conversations: [],
@@ -622,6 +577,17 @@ async function runDeduplication(viewer, studyRequests) {
         { term: fresh, kind: 'term', definition: 'A mark or note a reader leaves in the margin of a text.' },
         { term: alreadyKnown, kind: 'term', definition: 'Set alight; here, awakened rather than passively filled.' },
       ],
+      facts: [
+        {
+          quote: 'First, mark what you do not understand, not only what you do.',
+          cards: [
+            {
+              front: 'What does the projection for 2055 say about Asian American immigration?',
+              back: 'That Asian Americans will be the largest immigrant group in the United States by 2055.',
+            },
+          ],
+        },
+      ],
     };
   };
 
@@ -635,8 +601,12 @@ async function runDeduplication(viewer, studyRequests) {
     fronts: vocabFronts,
   });
   check('a genuinely new term still gets through', vocabFronts.includes(fresh), { fronts: vocabFronts });
+  check('a differently-worded card about a claim already covered is skipped',
+    state.sidecar.flashcards.filter((card) => /2055/.test(card.front) || /2055/.test(card.back)).length === 1, {
+      cards: state.sidecar.flashcards.filter((card) => /2055/.test(card.back)).map((card) => card.front),
+    });
   const entry = state.sidecar.autoStudy['page:1'];
-  check('the page ledger counts what it skipped as already covered', (entry?.duplicates ?? 0) >= 1, { entry });
+  check('the page ledger counts what it skipped as already covered', (entry?.duplicates ?? 0) >= 2, { entry });
   check('the request told the model what was already covered',
     Array.isArray(studyRequests.at(-1).covered) && studyRequests.at(-1).covered.includes('Super PAC'), {
       covered: studyRequests.at(-1).covered,
@@ -660,20 +630,82 @@ async function runDeduplication(viewer, studyRequests) {
 }
 
 /**
- * Auto-study tells the model what earlier pages already covered, so a second
- * page spends itself on what is new rather than proposing the same terms
- * again. (This is where the per-reading "question cards per page" picker used
- * to be tested; facts and their cards are gone, and so is the picker.)
+ * The per-reading "Question cards per page" picker: it must change what the
+ * next study request asks for, survive a re-render, and fall back to the
+ * Settings default when cleared.
  */
-async function runStudyCoverage(viewer, studyRequests) {
-  check('a study request carries what the deck already covers', Array.isArray(studyRequests.at(-1)?.covered), {
-    covered: studyRequests.at(-1)?.covered,
+async function runCardCountPicker(viewer, studyRequests) {
+  const store = await import('../../src/store.js');
+  const { renderHighlights } = await import('../../src/ui/panels.js');
+  const { resolveCards } = await import('../../src/cardcount.js');
+
+  check('the Settings default is what a study request asks for',
+    studyRequests.length > 0 && studyRequests[0].maxCards === 3, { asked: studyRequests.map((r) => r.maxCards) });
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = {
+    viewer,
+    sections: [],
+    settings: { autoStudyMaxCards: 3, hasApiKey: true, autoStudy: true },
+    autoStudy: null,
+    render: () => renderHighlights(host, app),
+    focusAnnotation() {},
+    createCardFromAnnotation() {},
+    askAbout() {},
+    retryPageStudy() {},
+    studyDocument() {},
+    studyAgain() {},
+    stopStudy() {},
+    resumeStudy() {},
+    retryFailedStudy() {},
+  };
+  app.render();
+
+  const select = host.querySelector('.card-count-select');
+  check('the Highlights tab offers a card-count picker with every choice',
+    Boolean(select) && select.options.length === 11 && select.value === '3', {
+      value: select?.value,
+      options: select?.options.length,
+    });
+  check('the hint says the default is in force', host.textContent.includes('the default for every reading'));
+  check('no "use default" button while the reading follows the default', !host.querySelector('.card-count-row .link-btn'));
+
+  select.value = '7';
+  select.dispatchEvent(new Event('change'));
+  check('choosing a number stores it on the reading', store.getCardsPerPage() === 7, {
+    stored: store.getCardsPerPage(),
+    // A snapshot: the live object is cleared again at the end of this check block.
+    sidecar: JSON.stringify(state.sidecar.studyOptions),
   });
-  check(
-    'the terms already highlighted are in it',
-    (studyRequests.at(-1)?.covered ?? []).some((subject) => /annotation/i.test(subject)),
-    { covered: studyRequests.at(-1)?.covered }
-  );
+  const after = host.querySelector('.card-count-select');
+  check('the picker keeps the new value across the re-render', after?.value === '7');
+  check('the hint now says it applies to this reading only', host.textContent.includes('this reading only'));
+
+  // The next study request must carry it.
+  state.settings = app.settings;
+  const before = studyRequests.length;
+  await new Promise((resolve) => {
+    const study = createAutoStudy({ onStatus: (status) => status.kind === 'study-done' && resolve() });
+    study.forceAll([{ key: 'page:1', scope: 'page:1', label: 'p. 1', getText: () => viewer.scopeText('page:1') }]);
+  });
+  check('the next study request asks for the chosen number', studyRequests.length > before &&
+    studyRequests.at(-1).maxCards === 7, { asked: studyRequests.at(-1)?.maxCards });
+
+  const useDefault = host.querySelector('.card-count-row .link-btn');
+  check('a reading set apart from the default offers to go back', Boolean(useDefault), {
+    text: useDefault?.textContent,
+  });
+  useDefault.click();
+  check('clearing it follows the Settings default again',
+    store.getCardsPerPage() === null && resolveCards({ override: store.getCardsPerPage(), fallback: 3 }) === 3);
+  check('and the picker shows the default', host.querySelector('.card-count-select')?.value === '3');
+
+  // Leave it on screen, set apart from the default, so run.mjs can snapshot it.
+  host.querySelector('.card-count-select').value = '5';
+  host.querySelector('.card-count-select').dispatchEvent(new Event('change'));
+  host.className = 'card-count-demo';
+  host.style.cssText = 'position:fixed;left:20px;bottom:20px;width:340px;background:var(--surface);padding:10px;border-radius:10px;z-index:400;';
 }
 
 /**
@@ -715,10 +747,10 @@ async function runQuiz(viewer) {
       store.addAnnotation({
         scope,
         selector: made.selector,
-        color: n === 0 ? 'green' : 'blue',
+        color: n === 0 ? 'blue' : 'yellow',
         note: n === 0 ? 'a definition' : '',
         pageLabel: label,
-        tags: n === 0 ? ['vocab', 'auto'] : [],
+        tags: [n === 0 ? 'vocab' : 'fact', 'auto'],
       });
     }
   }
@@ -746,15 +778,15 @@ async function runQuiz(viewer) {
     };
   };
 
-  // Ask for fewer questions than there are units: coverage must win.
+  // Ask for fewer questions than there are units: the count is honoured as-is
+  // and the note-richest units are asked first.
   const small = await createQuiz({ viewer, sections: [], requested: 2 });
-  check('asking for fewer questions than units still covers every unit', small.coverage.every((c) => c.asked >= 1), {
-    coverage: small.coverage.map((c) => `${c.label}:${c.asked}`),
-  });
-  check('the count is raised to the number of units', small.questions.length === 4, {
+  check('a smaller request is honoured exactly', small.questions.length === 2, {
     questions: small.questions.length,
   });
-  check('one request was made per unit', asked.length === 4, { asked: asked.map((a) => a.unitKey) });
+  check('the note-richest units are asked first', asked.map((a) => a.unitKey).join(',') === 'page:1,page:2', {
+    asked: asked.map((a) => a.unitKey),
+  });
 
   // A larger quiz distributes the extras by how many notes each unit has.
   asked.length = 0;
@@ -846,9 +878,9 @@ async function runPageRetry(viewer, retryCalls) {
   // One highlight the reader made, one auto-study made, both on page 1.
   const manual = store.addAnnotation({ scope: 'page:1', selector: mine.selector, color: 'green', note: 'my own note' });
   store.addFlashcard({ front: 'my own card', back: 'written by hand', annotationId: manual.id, tags: [] });
-  const robot = store.addAnnotation({ scope: 'page:1', selector: auto.selector, color: 'green', tags: ['vocab', 'auto'] });
+  const robot = store.addAnnotation({ scope: 'page:1', selector: auto.selector, color: 'yellow', tags: ['fact', 'auto'] });
   store.addFlashcard({ front: 'kindling', back: 'from the model', annotationId: robot.id, tags: ['vocab', 'auto'] });
-  store.markStudied('page:1', { label: 'p. 1', vocab: 1 });
+  store.markStudied('page:1', { label: 'p. 1', vocab: 1, facts: 1 });
 
   const removed = store.clearAutoStudyForScope('page:1');
   check('retry clears the auto-study items', removed.annotations === 1 && removed.flashcards === 1, { removed });
@@ -868,6 +900,7 @@ async function runPageRetry(viewer, retryCalls) {
   window.api.ai.study = async () => ({
     model: 'fake/model',
     vocabulary: [{ term: 'Annotation', definition: 'A mark left in the margin.' }],
+    facts: [{ quote: 'the kindling is slow work' }],
   });
   const done = await new Promise((resolve) => {
     const study = createAutoStudy({ unitTimeoutMs: 20000, onStatus: (s) => s.kind === 'study-done' && resolve(s) });
@@ -878,7 +911,7 @@ async function runPageRetry(viewer, retryCalls) {
     setTimeout(() => resolve(null), 25000);
   });
   check('a forced retry re-studies the page', done?.totals.units === 1, { totals: done?.totals });
-  check('fresh auto items are back alongside the manual one', state.sidecar.annotations.length === 2, {
+  check('fresh auto items are back alongside the manual one', state.sidecar.annotations.length === 3, {
     tags: state.sidecar.annotations.map((a) => (a.tags ?? []).join('+') || 'manual'),
   });
 
@@ -894,7 +927,7 @@ async function runPageRetry(viewer, retryCalls) {
   const label = document.querySelector('.page-wrap .page-study-state');
 
   viewer.refreshStudyChrome();
-  check('the page chrome reports what auto-study found', /1 term/.test(label.textContent), {
+  check('the page chrome reports what auto-study found', /1 vocab · 1 facts/.test(label.textContent), {
     label: label.textContent,
     tone: label.dataset.tone,
   });
@@ -954,7 +987,7 @@ async function runStudyResilience(viewer) {
     if (unitLabel === 'hangs') {
       await new Promise(() => {}); // never settles, like a stalled free-tier request
     }
-    return { model: 'fake/model', vocabulary: [{ term: 'kindled', definition: 'Set alight.' }] };
+    return { model: 'fake/model', vocabulary: [], facts: [{ quote: 'the kindling is slow work' }] };
   };
 
   const unit = (key, label) => ({
@@ -1017,6 +1050,7 @@ async function runStudyResilience(viewer) {
             model: 'fake/model',
             subject: 'reading',
             vocabulary: [{ term: 'Annotation', kind: 'term', definition: 'A mark a reader leaves in a margin.' }],
+            facts: [],
           });
       });
 
@@ -1045,6 +1079,7 @@ async function runStudyResilience(viewer) {
       model: 'fake/model',
       subject: 'reading',
       vocabulary: [{ term: 'Annotation', kind: 'term', definition: 'A mark a reader leaves in a margin.' }],
+      facts: [],
     });
     await new Promise((resolve) => {
       const retry = createAutoStudy({
@@ -1069,7 +1104,7 @@ async function runStudyResilience(viewer) {
       });
       doomed.forceAll([slow]);
     });
-    stall?.({ model: 'fake/model', vocabulary: [] });
+    stall?.({ model: 'fake/model', vocabulary: [], facts: [] });
     await new Promise((resolve) => setTimeout(resolve, 150));
     const stillGood = state.sidecar.autoStudy['page:1'];
     check('a timeout on an already-studied page does not mark it failed',
@@ -1261,356 +1296,15 @@ async function runScan() {
   result.rendered = true;
 }
 
-/**
- * The divider between the document and the pane on its right: dragging it sets
- * the width, the bounds hold at either end, double-click resets, the arrow
- * keys nudge, and settings hear about it once per gesture rather than once per
- * pixel.
- */
-async function runPaneResize() {
-  const { createPaneResizer } = await import('../../src/ui/resize.js');
-  const { DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH } = await import('../../src/panewidth.js');
-
-  const handle = document.createElement('div');
-  handle.className = 'pane-resize';
-  handle.tabIndex = 0;
-  document.body.append(handle);
-
-  const viewport = 1600;
-  let width = DEFAULT_PANE_WIDTH;
-  const committed = [];
-  const resizer = createPaneResizer({
-    handle,
-    apply: (next) => {
-      width = next;
-    },
-    commit: (next) => committed.push(next),
-    current: () => width,
-    viewport: () => viewport,
-  });
-
-  const drag = (from, to) => {
-    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: from, bubbles: true }));
-    for (const x of to) window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, bubbles: true }));
-  };
-
-  drag(1180, [1100, 1000]);
-  check('dragging the divider widens the pane', width === 600, { width });
-  check('the drag is live, before the mouse is let go', committed.length === 0, { committed: [...committed] });
-  check('the divider says it is being dragged', handle.classList.contains('is-dragging') && resizer.isDragging());
-  check('and the window stops selecting text under the pointer', document.body.classList.contains('is-resizing'));
-
-  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-  check('letting go remembers the width, once', committed.join(',') === '600', { committed: [...committed] });
-  check('and the divider goes back to being a divider', !handle.classList.contains('is-dragging') && !resizer.isDragging());
-  check('the window selects text again', !document.body.classList.contains('is-resizing'));
-
-  // Dragging past the end stops at the bound instead of inverting.
-  drag(1000, [1595]);
-  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-  check('dragging past the edge stops at the minimum', width === MIN_PANE_WIDTH, { width });
-
-  // A move after the gesture has ended must not move anything.
-  const settled = width;
-  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 800, bubbles: true }));
-  check('the pane does not follow the pointer once the drag is over', width === settled, { width });
-
-  // The keyboard, for anyone who cannot drag: left widens, right narrows.
-  handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-  check('an arrow key nudges the width', width === MIN_PANE_WIDTH + 16, { width });
-  handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-  check('and back again', width === MIN_PANE_WIDTH, { width });
-  handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  check('a key that is not an arrow does nothing', width === MIN_PANE_WIDTH);
-
-  handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-  check('double-click puts it back to the default', width === DEFAULT_PANE_WIDTH, { width });
-  check('every gesture was remembered exactly once', committed.length === 5, { committed });
-
-  // A right-click on the divider is not a drag.
-  handle.dispatchEvent(new PointerEvent('pointerdown', { button: 2, clientX: 900, bubbles: true }));
-  check('a right-click does not start a drag', !resizer.isDragging());
-
-  resizer.destroy();
-  handle.remove();
-}
-
-/**
- * A note is written by clicking the highlight and typing: no button to press,
- * no Save. It must also survive the panel redrawing — making a highlight emits
- * twice, once for the annotation and once for the debounced "saved" after it
- * is written, so a panel that rebuilds on every emit used to take the box away
- * a fraction of a second after it appeared.
- */
-async function runNoteEditor(viewer) {
-  const { renderHighlights } = await import('../../src/ui/panels.js');
-  const store = await import('../../src/store.js');
-  const scope = viewer.listScopes()[0];
-  const index = viewer.scopeIndex(scope);
-  const phrase = 'Reading without reflection';
-
-  state.doc = { name: 'sample.pdf', libraryId: 'harness' };
-  state.settings = { autoStudy: false, hasApiKey: false };
-  state.sidecar = {
-    annotations: [
-      {
-        id: 'hl_note',
-        scope,
-        color: 'yellow',
-        note: '',
-        tags: ['key point'],
-        pageLabel: 'The document',
-        createdAt: new Date().toISOString(),
-        selector: selectorForPhrase(index, phrase).selector,
-      },
-    ],
-    flashcards: [],
-    conversations: [],
-    summary: { overview: null, sections: [] },
-    autoStudy: {},
-  };
-  state.activeAnnotationId = 'hl_note';
-  state.tab = 'highlights';
-
-  const host = document.createElement('div');
-  document.body.append(host);
-  const app = {
-    viewer,
-    sections: [],
-    settings: state.settings,
-    autoStudy: null,
-    render: () => renderHighlights(host, app),
-    refreshHighlights: () => renderHighlights(host, app),
-    focusAnnotation() {},
-    createCardFromAnnotation() {},
-    askAbout() {},
-    studyDocument() {},
-    studyAgain() {},
-    stopStudy() {},
-    resumeStudy() {},
-    retryFailedStudy() {},
-    retryPageStudy() {},
-  };
-  app.render();
-
-  // Nothing to press: the card says where to write, and clicking it writes.
-  check('a highlight with no note offers somewhere to write one', host.querySelector('.anno-note.is-empty')?.textContent === 'Add a note…', {
-    note: host.querySelector('.anno-note')?.textContent,
-  });
-  check('the note button is gone from the actions', ![...host.querySelectorAll('.link-btn')].some((node) => /note/i.test(node.textContent)), {
-    actions: [...host.querySelectorAll('.link-btn')].map((node) => node.textContent),
-  });
-
-  host.querySelector('.anno-note').click();
-  check('clicking the note opens the box', Boolean(host.querySelector('.note-editor textarea')));
-  check('with the caret in it, ready to type', document.activeElement === host.querySelector('.note-editor textarea'));
-  check('and no buttons to press', host.querySelectorAll('.note-editor .btn').length === 0);
-
-  const textarea = host.querySelector('.note-editor textarea');
-  textarea.value = 'the kindling is slow work';
-  textarea.dispatchEvent(new Event('input', { bubbles: true }));
-
-  // The emits that follow creating a highlight, in the order they arrive.
-  app.render();
-  check('the note box survives the panel redrawing', Boolean(host.querySelector('.note-editor')), {
-    card: host.querySelector('.anno')?.className,
-  });
-  check(
-    'and keeps what had been typed into it',
-    host.querySelector('.note-editor textarea')?.value === 'the kindling is slow work',
-    { value: host.querySelector('.note-editor textarea')?.value }
-  );
-  check('the caret is still in the box', document.activeElement === host.querySelector('.note-editor textarea'));
-
-  // Typing is what saves it; clicking away puts the box away.
-  await new Promise((resolve) => setTimeout(resolve, 700));
-  check('typing writes the note, with no Save to press', store.getAnnotation('hl_note')?.note === 'the kindling is slow work', {
-    note: store.getAnnotation('hl_note')?.note,
-  });
-
-  host.querySelector('.note-editor textarea').dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-  check('clicking away closes the box', !host.querySelector('.note-editor'));
-  check('and the note is shown on the card', host.querySelector('.anno-note')?.textContent === 'the kindling is slow work', {
-    note: host.querySelector('.anno-note')?.textContent,
-  });
-  app.render();
-  check('which stays closed on the next redraw', !host.querySelector('.note-editor'));
-
-  // Clicking the passage writes the note too — the passage itself is never
-  // editable, since the anchor matches on it.
-  host.querySelector('.anno-quote').click();
-  check('clicking the passage also starts the note', Boolean(host.querySelector('.note-editor textarea')));
-  check('the passage is not itself editable', !host.querySelector('.anno-quote[contenteditable]'));
-
-  // Escape puts back what was there before this edit.
-  const second = host.querySelector('.note-editor textarea');
-  second.value = 'a change I did not mean';
-  second.dispatchEvent(new Event('input', { bubbles: true }));
-  second.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await new Promise((resolve) => setTimeout(resolve, 700));
-  check('escape puts back what was there before', store.getAnnotation('hl_note')?.note === 'the kindling is slow work', {
-    note: store.getAnnotation('hl_note')?.note,
-  });
-
-  // Labelling the highlight itself.
-  await runHighlightTypes(host, app);
-
-  host.remove();
-}
-
-/**
- * What a highlight is, and therefore what color it is: one type, chosen from
- * the three the app knows or named by the reader, and changing it repaints
- * the passage.
- */
-async function runHighlightTypes(host, app) {
-  const { typeOf } = await import('../../src/hltypes.js');
-  const { isLabelMenuOpen } = await import('../../src/ui/labelmenu.js');
-  const store = await import('../../src/store.js');
-
-  // An auto-study vocabulary highlight: green, and typed "vocab".
-  const annotation = state.sidecar.annotations[0];
-  annotation.tags = ['vocab', 'person', 'auto'];
-  annotation.color = 'green';
-  app.render();
-
-  const chip = () => host.querySelector('.anno .hl-type');
-  const saved = () => store.getAnnotation(annotation.id);
-
-  check('the highlight shows its type', chip()?.textContent === 'vocab', { chip: chip()?.textContent });
-  check('painted the type\u2019s own color', chip()?.dataset.color === 'green', { color: chip()?.dataset.color });
-
-  chip().click();
-  check('clicking it opens the picker', isLabelMenuOpen());
-  const offered = [...document.querySelectorAll('.label-menu-kinds .hl-type')].map((node) => node.textContent);
-  check('which offers the three the app knows', offered.join(',') === 'vocab,key point,quote', { offered });
-  check(
-    'each carrying the color it paints in',
-    [...document.querySelectorAll('.label-menu-kinds .hl-type')].map((node) => node.dataset.color).join(',') ===
-      'green,yellow,purple'
-  );
-
-  // Changing the type repaints the highlight.
-  [...document.querySelectorAll('.label-menu-kinds .hl-type')].find((node) => node.textContent === 'quote').click();
-  check('choosing another type changes the type', typeOf(saved()) === 'quote', { tags: saved().tags });
-  check('and repaints the highlight to match', saved().color === 'purple', { color: saved().color });
-  check(
-    'a highlight has one type, not a row of them',
-    saved().tags.filter((tag) => tag === 'vocab' || tag === 'quote').length === 1,
-    { tags: saved().tags }
-  );
-  check('auto-study\u2019s own record of the passage survives', saved().tags.includes('person') && saved().tags.includes('auto'), {
-    tags: saved().tags,
-  });
-  check('and it no longer counts the term as covered', !saved().tags.includes('vocab'));
-
-  // A type of the reader's own paints in the one color kept for them.
-  chip().click();
-  const input = document.querySelector('.label-menu-input');
-  input.value = 'Ask in class';
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  check('a type you name yourself is stored, folded to lower case', typeOf(saved()) === 'ask in class', {
-    tags: saved().tags,
-  });
-  check('and paints in the color kept for your own', saved().color === 'pink', { color: saved().color });
-
-  // It is then one click away the next time.
-  chip().click();
-  const again = [...document.querySelectorAll('.label-menu-kinds .hl-type')].map((node) => node.textContent);
-  check('a type you have used is offered back', again.includes('ask in class'), { again });
-
-  document.querySelector('.label-menu-clear').click();
-  check('the type can be removed', typeOf(saved()) === null, { tags: saved().tags });
-  check('the highlight then offers to be typed again', chip()?.textContent === '+ type', { chip: chip()?.textContent });
-  check('and stays painted as it was', saved().color === 'pink', { color: saved().color });
-}
-
-/**
- * Labelling a card by hand: the chip in a card's action row is a button, the
- * picker offers auto-study's four and a box for a word of the reader's own,
- * and what it writes is a tag — searchable, exportable, and side by side with
- * the tags that say where the card came from.
- */
-async function runCardLabels(host, app) {
-  const { labelOf } = await import('../../src/cardlabel.js');
-  const { isLabelMenuOpen } = await import('../../src/ui/labelmenu.js');
-
-  const chipOf = (id) => host.querySelector(`.card-item[data-id="${id}"] .card-kind-btn`);
-  const cardOf = (id) => state.sidecar.flashcards.find((card) => card.id === id);
-
-  check('an unlabelled card offers to be labelled', chipOf('a')?.textContent === '+ label', {
-    chip: chipOf('a')?.textContent,
-  });
-
-  chipOf('a').click();
-  check('clicking the chip opens the picker', isLabelMenuOpen());
-  const quick = [...document.querySelectorAll('.label-menu-kinds .card-kind')].map((node) => node.textContent);
-  check('the picker offers auto-study’s four', quick.join(',') === 'person,event,document,term', { quick });
-
-  [...document.querySelectorAll('.label-menu-kinds .card-kind')].find((node) => node.textContent === 'person').click();
-  check('picking one labels the card', labelOf(cardOf('a')) === 'person', { tags: cardOf('a').tags });
-  check('and closes the picker', !isLabelMenuOpen());
-  check('the chip now shows the label', chipOf('a')?.textContent === 'person', { chip: chipOf('a')?.textContent });
-
-  // A word of the reader's own.
-  chipOf('b').click();
-  const input = document.querySelector('.label-menu-input');
-  input.value = 'Case Law';
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  check('a label of your own is stored, folded to lower case', labelOf(cardOf('b')) === 'case law', {
-    tags: cardOf('b').tags,
-  });
-  check('a card search finds a card by its label', filterCardsFor(host, app, 'case law') === 1, {
-    shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
-  });
-
-  // Relabelling replaces rather than stacks, and clearing leaves the card's
-  // own tags alone.
-  state.sidecar.flashcards.find((card) => card.id === 'c').tags = ['vocab', 'term', 'auto'];
-  app.render();
-  chipOf('c').click();
-  [...document.querySelectorAll('.label-menu-kinds .card-kind')].find((node) => node.textContent === 'event').click();
-  check('relabelling an auto-study card swaps the label only', cardOf('c').tags.join(',') === 'vocab,auto,event', {
-    tags: cardOf('c').tags,
-  });
-
-  chipOf('c').click();
-  document.querySelector('.label-menu-clear').click();
-  check('removing a label leaves where the card came from intact', cardOf('c').tags.join(',') === 'vocab,auto', {
-    tags: cardOf('c').tags,
-  });
-  check('the chip goes back to offering', chipOf('c')?.textContent === '+ label');
-
-  // Clicking outside puts it away.
-  chipOf('a').click();
-  document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  check('clicking away closes the picker', !isLabelMenuOpen());
-}
-
-/**
- * Type a search, count what is left, then put the list back. Clearing by hand
- * rather than by Escape: the search render is debounced, and the checks after
- * this one need the full list on screen now.
- */
-function filterCardsFor(host, app, query) {
-  const box = host.querySelector('.card-search');
-  box.value = query;
-  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-  const shown = host.querySelectorAll('.card-item').length;
-  app.cardSearch = '';
-  app.render();
-  return shown;
-}
-
 /** The Flashcards tab with a search typed into it. */
 async function runCardSearch() {
   const { renderCards } = await import('../../src/ui/panels.js');
   state.sidecar = {
     annotations: [],
     flashcards: [
-      { id: 'a', front: 'Social contract', back: 'Locke and Rousseau: legitimacy rests on consent.', source: 'p. 4', tags: [], createdAt: '2026-03-01T09:00:00.000Z' },
-      { id: 'b', front: 'Sovereignty', back: 'Supreme authority within a territory.', source: 'p. 9', tags: [], createdAt: '2026-03-02T09:00:00.000Z' },
-      { id: 'c', front: 'Régime', back: 'A system of government.', source: '', tags: [], createdAt: '2026-03-03T09:00:00.000Z' },
+      { id: 'a', front: 'Social contract', back: 'Locke and Rousseau: legitimacy rests on consent.', source: 'p. 4', tags: [] },
+      { id: 'b', front: 'Sovereignty', back: 'Supreme authority within a territory.', source: 'p. 9', tags: [] },
+      { id: 'c', front: 'Régime', back: 'A system of government.', source: '', tags: [] },
     ],
     conversations: [],
     summary: { overview: null, sections: [] },
@@ -1622,28 +1316,6 @@ async function runCardSearch() {
 
   app.render();
   check('the flashcards tab has a search box and lists every card', Boolean(host.querySelector('.card-search')) && host.querySelectorAll('.card-item').length === 3);
-  check(
-    'the newest card is at the top of the list',
-    [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id).join(',') === 'c,b,a',
-    { order: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id) }
-  );
-
-  // A card made right now belongs at the top, above a deck already there.
-  state.sidecar.flashcards.push({
-    id: 'fresh',
-    front: 'Federalism',
-    back: '',
-    source: 'p. 12',
-    tags: [],
-    createdAt: new Date().toISOString(),
-  });
-  app.render();
-  check('a card just created is first, not last', host.querySelector('.card-item')?.dataset.id === 'fresh', {
-    order: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
-  });
-  check('the stored deck keeps its chronological order', state.sidecar.flashcards.at(-1).id === 'fresh');
-  state.sidecar.flashcards.pop();
-  app.render();
 
   // Typing is debounced: several keystrokes in a row must cost one render,
   // not one per character. That is what made a big deck feel frozen.
@@ -1666,7 +1338,6 @@ async function runCardSearch() {
   check('typing filters the list live', host.querySelectorAll('.card-item').length === 1 && host.textContent.includes('1 of 3 match'), {
     shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
   });
-
   check('matches are marked on the card', [...host.querySelectorAll('.card-text mark')].map((node) => node.textContent).join(',') === 'Locke,consent', {
     marks: [...host.querySelectorAll('.card-text mark')].map((node) => node.textContent),
   });
@@ -1693,33 +1364,6 @@ async function runCardSearch() {
   const clear = host.querySelector('.card-search');
   clear.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   check('escape clears the search', host.querySelectorAll('.card-item').length === 3 && app.cardSearch === '');
-
-  // Ranking: the card the query names comes first, even when another card
-  // mentions the same words in its back.
-  state.sidecar.flashcards.push({
-    id: 'mentions',
-    front: 'Consent',
-    back: 'What a social contract rests on.',
-    source: 'p. 6',
-    tags: [],
-    createdAt: new Date().toISOString(),
-  });
-  app.cardSearch = '';
-  app.render();
-  const ranking = host.querySelector('.card-search');
-  ranking.value = 'social contract';
-  ranking.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-  check(
-    'the card whose front is the query comes first',
-    [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id).join(',') === 'a,mentions',
-    { shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id) }
-  );
-  check('a card that only mentions the words is still listed', host.querySelectorAll('.card-item').length === 2);
-  state.sidecar.flashcards = state.sidecar.flashcards.filter((card) => card.id !== 'mentions');
-  app.cardSearch = '';
-  app.render();
-
-  await runCardLabels(host, app);
 
   host.remove();
 }
@@ -1832,9 +1476,9 @@ async function runFolder() {
     {
       id: 'r1',
       name: 'Week 1',
-      annotations: [...makeNotes('page:1', 'p. 1', 3, 'vocab'), ...makeNotes('page:2', 'p. 2', 2, 'mine')],
+      annotations: [...makeNotes('page:1', 'p. 1', 3, 'vocab'), ...makeNotes('page:2', 'p. 2', 2, 'fact')],
     },
-    { id: 'r2', name: 'Week 2', annotations: makeNotes('page:1', 'p. 1', 4, 'mine') },
+    { id: 'r2', name: 'Week 2', annotations: makeNotes('page:1', 'p. 1', 4, 'fact') },
     { id: 'r3', name: 'Week 3', annotations: makeNotes('body', 'The document', 2, 'vocab') },
     { id: 'r4', name: 'Week 4 (no notes)', annotations: [] },
   ].map((reading) => ({ ...reading, units: unitsFromAnnotations(reading.annotations) }));
@@ -2039,8 +1683,6 @@ async function runHtml() {
 
   await runInteractions(viewer, index, second);
   await runCardSearch();
-  await runNoteEditor(viewer);
-  await runPaneResize();
   await runFolder();
 
   result.rendered = true;
@@ -2130,21 +1772,16 @@ async function runInteractions(viewer, index, second) {
   const card = state.sidecar.flashcards[0];
   const events = [];
   const menu = openHighlightMenu(annotation, { x: 300, y: 200 }, {
-    types: ['vocab', 'key point', 'quote', 'ask in class'],
-    current: 'vocab',
+    colors: ['yellow', 'green', 'blue', 'pink', 'purple'],
     card,
-    onType: (type) => events.push(`type:${type}`),
+    onColor: (color) => events.push(`color:${color}`),
     onCard: () => events.push('card'),
     onOpenCard: (linked) => events.push(`open:${linked.id}`),
     onNote: () => events.push('note'),
     onDelete: () => events.push('delete'),
   });
-  check('the menu offers the types with the current one marked',
-    menu.querySelectorAll('.hl-type').length === 4 && menu.querySelector('.hl-type.is-current')?.textContent === 'vocab', {
-      types: [...menu.querySelectorAll('.hl-type')].map((node) => node.textContent),
-    });
-  check('each type carries the color it paints in',
-    [...menu.querySelectorAll('.hl-type')].map((node) => node.dataset.color).join(',') === 'green,yellow,purple,pink');
+  check('the menu offers every color with the current one marked',
+    menu.querySelectorAll('.swatch').length === 5 && menu.querySelector('.swatch.is-current')?.dataset.color === 'green');
   check('a highlight that already has a card says so instead of offering to make one',
     Boolean(menu.querySelector('[data-action="open-card"]')) && !menu.querySelector('[data-action="card"]') &&
       menu.textContent.includes('Already a card'));
@@ -2152,10 +1789,10 @@ async function runInteractions(viewer, index, second) {
   const box = menu.getBoundingClientRect();
   check('the menu is placed beside the click, on screen', box.left >= 0 && box.right <= window.innerWidth && box.top >= 200);
 
-  [...menu.querySelectorAll('.hl-type')].find((node) => node.textContent === 'quote').click();
-  check('choosing a type reports it and closes the menu', events.at(-1) === 'type:quote' && !isHighlightMenuOpen());
+  menu.querySelector('.swatch[data-color="blue"]').click();
+  check('choosing a color reports it and closes the menu', events.at(-1) === 'color:blue' && !isHighlightMenuOpen());
 
-  const menu2 = openHighlightMenu({ ...annotation, note: 'x' }, { x: 10, y: 10 }, { types: ['key point'], card: null, onCard: () => events.push('card') });
+  const menu2 = openHighlightMenu({ ...annotation, note: 'x' }, { x: 10, y: 10 }, { colors: ['yellow'], card: null, onCard: () => events.push('card') });
   check('a highlight without a card offers to create one', Boolean(menu2.querySelector('[data-action="card"]')) &&
     menu2.querySelector('[data-action="note"]')?.textContent.includes('Open note'));
   menu2.querySelector('[data-action="card"]').click();

@@ -810,7 +810,7 @@ function openQuizDialog(entry) {
       const raw = pending ?? countInput.value;
       pending = null;
       const n = Math.floor(Number(raw));
-      st.requested = raw !== '' && Number.isFinite(n) ? Math.max(0, n) : plan().minimum;
+      st.requested = raw !== '' && Number.isFinite(n) ? Math.max(1, Math.floor(n)) : Math.max(1, plan().total);
       const next = plan();
       if (next.clamped) st.requested = next.total;
       countInput.value = String(st.requested);
@@ -2711,7 +2711,12 @@ app.closedReadingSections = closedReadingSections;
 function quizJobSpec({ libraryId, docTitle, units, requested, deselected }) {
   const included = applyExclusions(units, deselected);
   const plan = planQuiz(included, requested);
-  if (plan.allocation.length === 0) return null;
+  // Units the plan skipped (fewer questions asked than units) get no model
+  // call at all.
+  const allocation = plan.allocation
+    .filter((slot) => slot.count > 0)
+    .map((slot) => ({ key: slot.key, label: slot.label, count: slot.count }));
+  if (allocation.length === 0) return null;
   return {
     libraryId,
     docTitle,
@@ -2720,7 +2725,7 @@ function quizJobSpec({ libraryId, docTitle, units, requested, deselected }) {
       label: unit.label,
       notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
     })),
-    allocation: plan.allocation.map((slot) => ({ key: slot.key, label: slot.label, count: slot.count })),
+    allocation,
     requested: plan.requested,
     planned: plan.total,
     fullCoverage: plan.fullCoverage,

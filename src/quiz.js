@@ -262,12 +262,14 @@ async function buildQuizSlots(slots, buildOne, { onProgress, signal } = {}) {
 export async function createQuiz({ viewer, sections, requested, excludedKeys = null, onProgress, signal } = {}) {
   const included = applyExclusions(buildUnits(viewer, sections), excludedKeys);
   const plan = planQuiz(included, requested);
-  if (plan.allocation.length === 0) return null;
+  // Units the plan skipped (fewer questions asked than units) are not built.
+  const allocation = plan.allocation.filter((slot) => slot.count > 0);
+  if (allocation.length === 0) return null;
 
   const byKey = new Map(included.map((unit) => [unit.key, unit]));
 
   const outcomes = await buildQuizSlots(
-    plan.allocation,
+    allocation,
     async (slot) => {
       const unit = byKey.get(slot.key);
       const result = await window.api.ai.quiz({
@@ -313,7 +315,7 @@ export async function createQuiz({ viewer, sections, requested, excludedKeys = n
     questions.push(...usable);
   }
 
-  onProgress?.({ done: plan.allocation.length, total: plan.allocation.length, label: null });
+  onProgress?.({ done: allocation.length, total: allocation.length, label: null });
   if (signal?.aborted) {
     // Stopped mid-build: a partial quiz is worse than none, so it is scrapped
     // before anything is saved.
@@ -336,7 +338,7 @@ export async function createQuiz({ viewer, sections, requested, excludedKeys = n
     requested: plan.requested,
     planned: plan.total,
     questions: interleaveByUnit(questions),
-    coverage: plan.allocation.map((slot) => ({
+    coverage: allocation.map((slot) => ({
       key: slot.key,
       label: slot.label,
       planned: slot.count,
