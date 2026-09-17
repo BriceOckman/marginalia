@@ -196,7 +196,7 @@ function excludedUnitKeys(excludedKeys) {
   return keys.length > 0 ? new Set(keys) : null;
 }
 
-function applyExclusions(units, excludedKeys) {
+export function applyExclusions(units, excludedKeys) {
   const banned = excludedUnitKeys(excludedKeys);
   return banned ? units.filter((unit) => !banned.has(unit.key)) : units;
 }
