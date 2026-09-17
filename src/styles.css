@@ -2543,6 +2543,10 @@ select:focus {
   opacity: 1;
 }
 
+.folder-readings li:hover .recent-name {
+  color: var(--accent);
+}
+
 .folder-filters {
   display: flex;
   gap: 6px;
