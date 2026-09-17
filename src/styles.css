@@ -23,8 +23,10 @@
   --hl-pink-solid: #ff85b9;
   --hl-purple-solid: #b284ff;
 
-  --sidebar-width: 380px;
-  --notes-width: clamp(380px, 38vw, 560px);
+  /* The pane on the right of the reader — the tabs, or the notes sheet. One
+     width for both, set by dragging the divider, so the document column does
+     not shift when notes open. */
+  --pane-width: 420px;
   --radius: 10px;
   --shadow: 0 1px 2px rgba(31, 29, 26, 0.06), 0 8px 24px rgba(31, 29, 26, 0.08);
   --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
@@ -340,13 +342,52 @@ body.platform-darwin .titlebar-inner {
 .reader {
   flex: 1;
   display: grid;
-  grid-template-columns: 1fr var(--sidebar-width);
+  grid-template-columns: 1fr 5px var(--pane-width);
   min-height: 0;
 }
 
-/* Notes open: the sheet replaces the sidebar and the document narrows. */
-.reader.notes-open {
-  grid-template-columns: 1fr var(--notes-width);
+/* Whichever pane is showing sits in the last column; the divider is between. */
+.viewer {
+  grid-column: 1;
+}
+
+.pane-resize {
+  grid-column: 2;
+}
+
+.sidebar,
+.notes-pane {
+  grid-column: 3;
+}
+
+/* The divider: a hairline until you reach for it. */
+.pane-resize {
+  position: relative;
+  cursor: col-resize;
+  background: var(--border);
+  border: none;
+  padding: 0;
+  transition: background 120ms ease;
+}
+
+/* A hairline is too thin to hit, so the grab area reaches past it. */
+.pane-resize::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.pane-resize:hover,
+.pane-resize:focus-visible,
+.pane-resize.is-dragging {
+  background: var(--accent);
+  outline: none;
+}
+
+/* While dragging, the cursor holds everywhere and nothing selects. */
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .viewer {
@@ -1011,6 +1052,9 @@ button.tag {
 
 .tabs {
   display: flex;
+  /* The pane can now be dragged narrow, so the tabs wrap onto a second row
+     rather than the last of them sliding out of reach. */
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   padding: 0 6px;
   flex: 0 0 auto;

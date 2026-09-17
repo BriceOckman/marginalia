@@ -49,6 +49,8 @@ import {
 import { describeRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
+import { createPaneResizer } from './ui/resize.js';
+import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -90,6 +92,7 @@ const dom = {
   countCards: document.getElementById('count-cards'),
   countQuiz: document.getElementById('count-quiz'),
   sidebar: document.getElementById('sidebar'),
+  paneResize: document.getElementById('pane-resize'),
   notesPane: document.getElementById('notes-pane'),
   panels: {
     summary: document.getElementById('panel-summary'),
@@ -163,6 +166,8 @@ async function boot() {
   document.body.classList.add(`platform-${window.api.platform}`);
   app.settings = await window.api.getSettings();
   state.settings = app.settings;
+  applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
+  wirePaneResize();
   app.autoStudy = createAutoStudy({
     onStatus: showViewerStatus,
     onChange: (scope) => {
@@ -506,6 +511,50 @@ async function renderFolders() {
       )
     );
   }
+}
+
+/* ---------------- the width of the right-hand pane ---------------- */
+
+/**
+ * One width for whatever is on the right — the tabs or the notes sheet — so
+ * the document column stays put when notes open and close. The width lives in
+ * a CSS custom property, which is why dragging the divider costs no re-render;
+ * settings only hear about it when the gesture ends.
+ */
+let paneWidth = DEFAULT_PANE_WIDTH;
+
+function applyPaneWidth(width) {
+  paneWidth = width;
+  document.documentElement.style.setProperty('--pane-width', `${width}px`);
+  dom.paneResize?.setAttribute('aria-valuenow', String(width));
+}
+
+const savePaneWidth = debounce((width) => {
+  window.api.setSettings({ paneWidth: width }).catch((err) => console.error('[settings]', err));
+}, 400);
+
+function wirePaneResize() {
+  if (!dom.paneResize) return;
+  dom.paneResize.setAttribute('aria-valuemin', String(MIN_PANE_WIDTH));
+  dom.paneResize.setAttribute('aria-valuemax', String(MAX_PANE_WIDTH));
+
+  createPaneResizer({
+    handle: dom.paneResize,
+    apply: applyPaneWidth,
+    commit: (width) => {
+      applyPaneWidth(width);
+      if (app.settings) app.settings.paneWidth = width;
+      savePaneWidth(width);
+    },
+    current: () => paneWidth,
+  });
+
+  // A window that shrinks below what the stored width allows gives the
+  // document its room back, without forgetting what was asked for.
+  window.addEventListener('resize', () => {
+    const fitted = clampPaneWidth(paneWidth, window.innerWidth);
+    if (fitted !== paneWidth) applyPaneWidth(fitted);
+  });
 }
 
 /* ---------------- notes pane ---------------- */

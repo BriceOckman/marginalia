@@ -1262,6 +1262,80 @@ async function runScan() {
 }
 
 /**
+ * The divider between the document and the pane on its right: dragging it sets
+ * the width, the bounds hold at either end, double-click resets, the arrow
+ * keys nudge, and settings hear about it once per gesture rather than once per
+ * pixel.
+ */
+async function runPaneResize() {
+  const { createPaneResizer } = await import('../../src/ui/resize.js');
+  const { DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH } = await import('../../src/panewidth.js');
+
+  const handle = document.createElement('div');
+  handle.className = 'pane-resize';
+  handle.tabIndex = 0;
+  document.body.append(handle);
+
+  const viewport = 1600;
+  let width = DEFAULT_PANE_WIDTH;
+  const committed = [];
+  const resizer = createPaneResizer({
+    handle,
+    apply: (next) => {
+      width = next;
+    },
+    commit: (next) => committed.push(next),
+    current: () => width,
+    viewport: () => viewport,
+  });
+
+  const drag = (from, to) => {
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: from, bubbles: true }));
+    for (const x of to) window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, bubbles: true }));
+  };
+
+  drag(1180, [1100, 1000]);
+  check('dragging the divider widens the pane', width === 600, { width });
+  check('the drag is live, before the mouse is let go', committed.length === 0, { committed: [...committed] });
+  check('the divider says it is being dragged', handle.classList.contains('is-dragging') && resizer.isDragging());
+  check('and the window stops selecting text under the pointer', document.body.classList.contains('is-resizing'));
+
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('letting go remembers the width, once', committed.join(',') === '600', { committed: [...committed] });
+  check('and the divider goes back to being a divider', !handle.classList.contains('is-dragging') && !resizer.isDragging());
+  check('the window selects text again', !document.body.classList.contains('is-resizing'));
+
+  // Dragging past the end stops at the bound instead of inverting.
+  drag(1000, [1595]);
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('dragging past the edge stops at the minimum', width === MIN_PANE_WIDTH, { width });
+
+  // A move after the gesture has ended must not move anything.
+  const settled = width;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 800, bubbles: true }));
+  check('the pane does not follow the pointer once the drag is over', width === settled, { width });
+
+  // The keyboard, for anyone who cannot drag: left widens, right narrows.
+  handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  check('an arrow key nudges the width', width === MIN_PANE_WIDTH + 16, { width });
+  handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  check('and back again', width === MIN_PANE_WIDTH, { width });
+  handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  check('a key that is not an arrow does nothing', width === MIN_PANE_WIDTH);
+
+  handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  check('double-click puts it back to the default', width === DEFAULT_PANE_WIDTH, { width });
+  check('every gesture was remembered exactly once', committed.length === 5, { committed });
+
+  // A right-click on the divider is not a drag.
+  handle.dispatchEvent(new PointerEvent('pointerdown', { button: 2, clientX: 900, bubbles: true }));
+  check('a right-click does not start a drag', !resizer.isDragging());
+
+  resizer.destroy();
+  handle.remove();
+}
+
+/**
  * A note being typed on a highlight must survive the panel redrawing.
  *
  * Making a highlight and pressing Note opens this editor, and the store emits
@@ -1877,6 +1951,7 @@ async function runHtml() {
   await runInteractions(viewer, index, second);
   await runCardSearch();
   await runNoteEditor(viewer);
+  await runPaneResize();
   await runFolder();
 
   result.rendered = true;

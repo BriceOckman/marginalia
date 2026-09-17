@@ -11,6 +11,9 @@ const DEFAULTS = {
   requestTimeoutMs: 120000,
   reasoningEffort: 'none',
   highlightColors: ['yellow', 'green', 'blue', 'pink', 'purple'],
+  // The width of the pane on the right of the reader, in px. The renderer
+  // clamps it to the window it actually has; this is only what was last set.
+  paneWidth: 420,
 };
 
 function userDataFile(name) {
@@ -70,6 +73,7 @@ export function getSettings() {
     requestTimeoutMs: s.requestTimeoutMs,
     reasoningEffort: s.reasoningEffort,
     highlightColors: s.highlightColors,
+    paneWidth: s.paneWidth,
     hasApiKey: Boolean(key),
     apiKeyHint: key ? `…${key.slice(-4)}` : null,
     keyStorage: s.apiKeyEncrypted ? 'encrypted' : s.apiKeyPlain ? 'plaintext' : 'none',
@@ -80,7 +84,7 @@ export function setSettings(patch = {}) {
   const current = rawSettings();
   const next = { ...current };
 
-  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'highlightColors']) {
+  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'highlightColors', 'paneWidth']) {
     if (patch[field] !== undefined) next[field] = patch[field];
   }
 

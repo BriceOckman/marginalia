@@ -566,6 +566,19 @@ and every document, annotation and card goes with it.
 
 App-level state (API key, model) lives in Electron's `userData` directory.
 
+### The width of the panel
+
+The divider between the document and the panel on its right can be **dragged** to any width you
+like, from 280px to 720px. Double-click it to go back to the default, or focus it and use the
+arrow keys — left widens, right narrows — for the same thing without a mouse.
+
+One width serves **both** panels: the tabs and the notes sheet. That is deliberate, so the
+document column does not jump sideways when you open or close notes. The width is saved with your
+settings and restored on the next launch, written once when you let go rather than on every pixel
+of the drag. A window too narrow for the stored width gives the reading column its room back —
+the panel never takes more than 60% of what is on screen — without forgetting what you asked for,
+so it returns at full width on a larger screen.
+
 ## Keyboard shortcuts
 
 | | |
@@ -573,6 +586,7 @@ App-level state (API key, model) lives in Electron's `userData` directory.
 | `⌘O` | Open a document |
 | `⌘N` | New blank flashcard |
 | `⌘⇧N` | Notes sheet for this reading |
+| `←` / `→` | Widen / narrow the panel (with the divider focused) |
 | `⌘,` | Settings |
 | `⌘+` / `⌘-` | Zoom |
 | `1`–`5` | Highlight the selection in that color |
