@@ -1345,19 +1345,19 @@ async function onFolderQuizJobDone({ jobId, quiz, error }) {
     return;
   }
 
+  // Finished quizzes never auto-open; the toast points at the new card and
+  // the user starts it when ready.
   const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
-  if (stillHere && view.tab === 'quiz') {
-    if (uncovered.length > 0) {
-      toast(
-        `Quiz ready, but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
-          uncovered.map((slot) => slot.label).join(', '),
-        'error',
-        8000
-      );
-    } else {
-      toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
-    }
-    view.quizState = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
+  if (uncovered.length > 0) {
+    toast(
+      `Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions, ` +
+        `but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
+        uncovered.map((slot) => slot.label).join(', '),
+      'error',
+      8000
+    );
+  } else if (stillHere && view.tab === 'quiz') {
+    toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
   } else {
     toast(`Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions.`);
   }
@@ -2793,18 +2793,17 @@ async function onQuizJobDone({ jobId, quiz, error }) {
   // the folder's cached reading-quiz list so the Quiz tab picks it up.
   if (app.folderView?.readingQuizzes) app.folderView.readingQuizzes = null;
 
-  const takeImmediately = wasTabJob && state.doc?.libraryId === job.libraryId && state.tab === 'quiz';
-  if (takeImmediately) {
-    const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
-    if (uncovered.length > 0) {
-      toast(
-        `Quiz ready, but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
-          uncovered.map((slot) => slot.label).join(', '),
-        'error',
-        8000
-      );
-    }
-    app.quizView = quizViewWith({ mode: 'taking', quizId: quiz.id, index: 0, answers: {} }, app.quizView);
+  // Finished quizzes never auto-open; the toast points at the new card and
+  // the user starts it when ready.
+  const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
+  if (uncovered.length > 0) {
+    toast(
+      `Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions, ` +
+        `but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
+        uncovered.map((slot) => slot.label).join(', '),
+      'error',
+      8000
+    );
   } else {
     toast(`Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions.`);
   }
