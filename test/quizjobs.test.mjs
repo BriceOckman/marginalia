@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { startQuizJob, cancelQuizJob } from '../electron/lib/quizjobs.js';
+
+const note = (id, text) => ({ id, text, note: '', kind: 'your highlight' });
+
+function specFor(keys) {
+  const units = keys.map((key, i) => ({
+    key,
+    label: `p. ${i + 1}`,
+    notes: [note(`${key}:a`, `note A on ${key}`), note(`${key}:b`, `note B on ${key}`)],
+  }));
+  return {
+    libraryId: 'lib-1',
+    docTitle: 'sample.pdf',
+    units,
+    allocation: units.map((unit, i) => ({ key: unit.key, label: unit.label, count: i === 0 ? 2 : 1 })),
+    requested: 10,
+    planned: 4,
+    fullCoverage: true,
+  };
+}
+
+/** Scripted model: honours the requested count, records concurrency. */
+function fakeGenerate({ failKeys = new Set(), delay = 0 } = {}) {
+  const calls = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const generate = async ({ unitKey, unitLabel, count }) => {
+    calls.push(unitKey);
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    inFlight -= 1;
+    if (failKeys.has(unitKey)) throw new Error(`model refused ${unitKey}`);
+    return {
+      model: 'fake/model',
+      dropped: 0,
+      questions: Array.from({ length: count }, (_, n) => ({
+        prompt: `Q${n + 1} on ${unitLabel}?`,
+        choices: ['a', 'b', 'c', 'd'],
+        answerIndex: 0,
+        explanation: 'because',
+      })),
+    };
+  };
+  return { generate, calls, stats: () => ({ maxInFlight }) };
+}
+
+/** Collects emitted events; resolves when the job is done. */
+function collector() {
+  const events = [];
+  let resolveDone;
+  const donePromise = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+  const emit = (channel, payload) => {
+    events.push({ channel, payload });
+    if (channel === 'quiz:done') resolveDone(payload);
+  };
+  return { events, emit, donePromise };
+}
+
+test('a job builds the quiz: progress, questions, coverage', async () => {
+  const spec = specFor(['page:1', 'page:2', 'page:3']);
+  const { generate } = fakeGenerate();
+  const { events, emit, donePromise } = collector();
+
+  const jobId = startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  assert.match(jobId, /^qj_/);
+
+  const done = await donePromise;
+  assert.equal(done.jobId, jobId);
+  assert.ok(done.quiz, 'expected a quiz');
+
+  const progress = events.filter((e) => e.channel === 'quiz:progress');
+  assert.deepEqual(
+    progress.map((e) => e.payload.done),
+    [1, 2, 3]
+  );
+  assert.ok(progress.every((e) => e.payload.total === 3 && e.payload.jobId === jobId));
+
+  const quiz = done.quiz;
+  assert.equal(quiz.requested, 10);
+  assert.equal(quiz.planned, 4);
+  assert.equal(quiz.fullCoverage, true);
+  assert.equal(quiz.model, 'fake/model');
+  assert.deepEqual(quiz.attempts, []);
+  // 2 + 1 + 1 questions across the three units.
+  assert.equal(quiz.questions.length, 4);
+  assert.ok(quiz.questions.every((q) => Array.isArray(q.sourceIds) && q.sourceIds.length === 2));
+  assert.deepEqual(
+    quiz.coverage.map((c) => [c.key, c.planned, c.asked]),
+    [
+      ['page:1', 2, 2],
+      ['page:2', 1, 1],
+      ['page:3', 1, 1],
+    ]
+  );
+  // Interleaved: consecutive questions come from different units where possible.
+  const runs = quiz.questions.filter((q, i) => i > 0 && q.unitKey === quiz.questions[i - 1].unitKey).length;
+  assert.ok(runs <= 1, `too many same-unit runs: ${quiz.questions.map((q) => q.unitKey).join(',')}`);
+  assert.deepEqual(quiz.missed, []);
+});
+
+test('a failed unit is recorded, the rest still build', async () => {
+  const spec = specFor(['page:1', 'page:2', 'page:3']);
+  const { generate } = fakeGenerate({ failKeys: new Set(['page:2']) });
+  const { emit, donePromise } = collector();
+
+  startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  const quiz = done.quiz;
+  assert.ok(quiz, 'the rest of the quiz should still build');
+  assert.equal(quiz.questions.length, 3);
+  assert.equal(quiz.missed.length, 1);
+  assert.equal(quiz.missed[0].key, 'page:2');
+  assert.match(quiz.missed[0].reason, /model refused/);
+  assert.equal(quiz.coverage.find((c) => c.key === 'page:2').asked, 0);
+});
+
+test('every unit failing reports an error, not a quiz', async () => {
+  const spec = specFor(['page:1', 'page:2']);
+  const { generate } = fakeGenerate({ failKeys: new Set(['page:1', 'page:2']) });
+  const { emit, donePromise } = collector();
+
+  startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  assert.equal(done.quiz, null);
+  assert.match(done.error, /could not be generated/i);
+});
+
+test('cancel stops scheduling and never emits done', async () => {
+  const spec = specFor(['page:1', 'page:2', 'page:3', 'page:4', 'page:5', 'page:6']);
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const generate = async () => {
+    await gate; // in-flight requests never settle on their own
+    return { model: 'm', dropped: 0, questions: [] };
+  };
+  const { events, emit } = collector();
+
+  const jobId = startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  assert.equal(cancelQuizJob(jobId), true);
+  release();
+  // Let the in-flight wave settle.
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.ok(
+    events.every((e) => e.channel !== 'quiz:done'),
+    'a cancelled job must not complete'
+  );
+  assert.equal(cancelQuizJob(jobId), false, 'the finished job is gone');
+});
+
+test('at most three units build at once', async () => {
+  const spec = specFor(['page:1', 'page:2', 'page:3', 'page:4', 'page:5', 'page:6']);
+  const { generate, stats } = fakeGenerate({ delay: 30 });
+  const { emit, donePromise } = collector();
+
+  startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  assert.ok(done.quiz);
+  assert.equal(stats().maxInFlight, 3);
+});
+
+test('an empty allocation is rejected up front', () => {
+  const spec = { ...specFor(['page:1']), allocation: [] };
+  assert.throws(() => startQuizJob(spec, () => {}, { generateQuizQuestions: async () => ({}) }), /Nothing to build/);
+});
+
+test('a missing model call is rejected up front', () => {
+  assert.throws(() => startQuizJob(specFor(['page:1']), () => {}, {}), /needs generateQuizQuestions/);
+});
