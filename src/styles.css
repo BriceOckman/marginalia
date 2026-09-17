@@ -1700,6 +1700,12 @@ button.tag {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.12s;
+}
+
+/* The whole header answers the pointer, not only the words you are over. */
+.section-head:hover .section-title {
+  color: var(--accent);
 }
 
 .section-goto {
