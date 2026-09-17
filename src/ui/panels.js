@@ -844,21 +844,22 @@ export function renderAsk(host, app) {
             class: 'anno-quote is-clamped',
             text: truncate(item.passage || item.messages[0]?.content || 'Question', 160),
           }),
-          el('div', {
-            class: 'anno-meta',
-            text: `${item.messages.length} message${item.messages.length === 1 ? '' : 's'} · ${relativeTime(item.updatedAt)}`,
-          })
-        );
-        card.append(
-          el('button', {
-            class: 'convo-delete',
-            text: '\u00d7',
-            title: 'Delete this conversation',
-            onclick: (event) => {
-              event.stopPropagation();
-              removeConversation(item.key);
-            },
-          })
+          el(
+            'div',
+            { class: 'anno-meta' },
+            el('span', {
+              text: `${item.messages.length} message${item.messages.length === 1 ? '' : 's'} · ${relativeTime(item.updatedAt)}`,
+            }),
+            el('button', {
+              class: 'link-btn',
+              style: 'margin-left:auto;',
+              text: 'Delete',
+              onclick: (event) => {
+                event.stopPropagation();
+                removeConversation(item.key);
+              },
+            })
+          )
         );
         host.append(card);
       }
