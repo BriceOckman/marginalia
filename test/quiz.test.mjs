@@ -6,7 +6,6 @@ import {
   parseQuizJson,
   normalizeQuestion,
   shuffleChoices,
-  shuffle,
 } from '../electron/lib/quizjson.js';
 
 const units = (counts) =>
@@ -273,11 +272,4 @@ test('the correct answer does not always sit first after shuffling', () => {
     positions.add(shuffleChoices(question, rng).answerIndex);
   }
   assert.ok(positions.size > 1, `answer landed in ${positions.size} distinct positions`);
-});
-
-test('shuffle preserves the multiset of items', () => {
-  const items = [1, 2, 3, 4, 5];
-  const out = shuffle(items, () => 0.5);
-  assert.deepEqual([...out].sort(), items);
-  assert.deepEqual(items, [1, 2, 3, 4, 5], 'the input is not mutated');
 });

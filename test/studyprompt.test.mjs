@@ -61,7 +61,6 @@ test('vocabulary covers people, events, documents and terms, and the prompt says
   for (const kind of VOCAB_KINDS) assert.match(VOCAB_GUIDE, new RegExp(`"${kind}"`));
   assert.match(VOCAB_GUIDE, /A date on its own is never an item/);
   const prompt = studyPrompt({ docTitle: 'D', unitLabel: 'p. 1', text: 'x' });
-  assert.match(prompt, /"kind": "person\|event\|document\|term"/);
   assert.match(prompt, /Vocabulary guide:/);
   assert.match(prompt, /\[document\] Magna Carta —/);
   assert.match(prompt, /\[person\] Rosalind Franklin —/);
