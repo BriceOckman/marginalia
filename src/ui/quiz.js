@@ -199,8 +199,8 @@ function renderSetup(app, view) {
       el('div', {
         style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:8px;',
         text:
-          `Between ${plan.minimum} and ${plan.capacity} — at least one question per included part, ` +
-          'and no more than your notes can support.',
+          `Up to ${plan.capacity} — no more than your notes can support. ` +
+          'Ask for fewer than one per part to quiz only the most annotated parts.',
       })
     );
   }
@@ -225,7 +225,7 @@ function renderSetup(app, view) {
   countInput.addEventListener('change', () => {
     const raw = countInput.value.trim();
     const n = Number(raw);
-    app.quizView.requested = raw !== '' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : plan.minimum;
+    app.quizView.requested = raw !== '' && Number.isFinite(n) ? Math.max(1, Math.floor(n)) : Math.max(1, plan.total);
     view.pendingRequested = undefined;
 
     const next = app.quizPreview();

@@ -746,15 +746,15 @@ async function runQuiz(viewer) {
     };
   };
 
-  // Ask for fewer questions than there are units: coverage must win.
+  // Ask for fewer questions than there are units: the count is honoured as-is
+  // and the note-richest units are asked first.
   const small = await createQuiz({ viewer, sections: [], requested: 2 });
-  check('asking for fewer questions than units still covers every unit', small.coverage.every((c) => c.asked >= 1), {
-    coverage: small.coverage.map((c) => `${c.label}:${c.asked}`),
-  });
-  check('the count is raised to the number of units', small.questions.length === 4, {
+  check('a smaller request is honoured exactly', small.questions.length === 2, {
     questions: small.questions.length,
   });
-  check('one request was made per unit', asked.length === 4, { asked: asked.map((a) => a.unitKey) });
+  check('the note-richest units are asked first', asked.map((a) => a.unitKey).join(',') === 'page:1,page:2', {
+    asked: asked.map((a) => a.unitKey),
+  });
 
   // A larger quiz distributes the extras by how many notes each unit has.
   asked.length = 0;
