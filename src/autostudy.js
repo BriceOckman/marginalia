@@ -199,6 +199,13 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
     // The request may have outlived its attempt: the queue timed it out and
     // moved on, and the page may since have been studied by a newer one.
     if (!isCurrentAttempt(unit, token, mySession)) return null;
+    // Or the other side studied it while the model call was in flight: the
+    // background run shares the serial lane with the reader, so either one
+    // can finish a page the other already dequeued. Applying now would stack
+    // a second set of highlights on the same page.
+    if (!unit.force && studyTarget.isStudied(unit.key)) {
+      return { vocab: 0, duplicates: 0 };
+    }
 
     const result = apply(unit, items, text);
     studyTarget.markStudied(unit.key, {
@@ -327,11 +334,13 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
   return {
     /**
      * @param unit {key, scope, label, getText():Promise<string>, window?:{start,end}}
-     * @param opts {front?: boolean, force?: boolean}  front jumps the queue
-     *   (the page in view); force re-studies even if already recorded
+     * @param opts {front?: boolean, force?: boolean, manual?: boolean}  front jumps the queue
+     *   (the page in view); force re-studies even if already recorded; manual marks an
+     *   explicit user action ("Study the rest"), which doesn't need the
+     *   auto-study-while-reading toggle — the automatic paths do.
      */
-    enqueue(unit, { front = false, force = false } = {}) {
-      if (!studyTarget.enabled()) return;
+    enqueue(unit, { front = false, force = false, manual = false } = {}) {
+      if (!manual && !studyTarget.enabled()) return;
       if (!force && studyTarget.isStudied(unit.key)) return;
 
       if (queued.has(unit.key)) {

@@ -5,7 +5,6 @@ import {
   createJobQueue,
   clampPageRange,
   remainingPages,
-  shouldYieldToAutoStudy,
   firstUnstudiedPage,
   lastUnstudiedPage,
   sanitizeJobs,
@@ -38,11 +37,11 @@ test('jobs run in the order they were queued', () => {
   assert.equal(queue.nextQueued().id, 'c');
 });
 
-test('liveFor finds queued/active/paused jobs but not finished ones', () => {
+test('liveFor finds queued/active jobs but not finished ones', () => {
   const queue = createJobQueue();
   queue.add(job({ id: 'a', libraryId: 'x', status: 'done' }));
   assert.equal(queue.liveFor('x'), null);
-  const live = job({ id: 'b', libraryId: 'x', status: 'paused' });
+  const live = job({ id: 'b', libraryId: 'x', status: 'active' });
   queue.add(live);
   assert.equal(queue.liveFor('x'), live);
   assert.equal(queue.liveFor('other'), null);
@@ -64,12 +63,6 @@ test('clampPageRange rejects nonsense with a readable message', () => {
 test('remainingPages skips finished pages, in order', () => {
   assert.deepEqual(remainingPages(job({ from: 1, to: 4, done: [2, 4] })), [1, 3]);
   assert.deepEqual(remainingPages(job({ from: 1, to: 2, done: [1, 2] })), []);
-});
-
-test('background yields whenever auto-study is running or holding pages', () => {
-  assert.equal(shouldYieldToAutoStudy({ running: true, pending: 0 }), true);
-  assert.equal(shouldYieldToAutoStudy({ running: false, pending: 3 }), true);
-  assert.equal(shouldYieldToAutoStudy({ running: false, pending: 0 }), false);
 });
 
 test('first/last unstudied page bound the dialog default', () => {

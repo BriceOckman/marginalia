@@ -27,6 +27,7 @@ import {
   saveQuiz,
   replaceQuiz,
   removeQuiz,
+  mergeBackgroundResults,
 } from './store.js';
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
@@ -43,7 +44,7 @@ import {
 import { createAutoStudy } from './autostudy.js';
 import { createBackgroundStudy } from './bgstudy.js';
 import { openHeadlessPdf } from './bgtext.js';
-import { clampPageRange, firstUnstudiedPage, lastUnstudiedPage } from './bgsched.js';
+import { clampPageRange, firstUnstudiedPage, lastUnstudiedPage, remainingPages } from './bgsched.js';
 import { showContextMenu } from './ui/contextmenu.js';
 import {
   planPageChunks,
@@ -209,9 +210,11 @@ async function boot() {
     },
   });
   app.bgStudy = createBackgroundStudy({
-    autoStudy: app.autoStudy,
     settings: () => app.settings,
     onEvent: onBackgroundEvent,
+    // The background run consults the live foreground ledger so a page the
+    // reader studied after the job loaded is never studied twice.
+    isForegroundStudied: (libraryId, key) => state.doc?.libraryId === libraryId && isStudied(key),
   });
   renderSwatches();
   await renderLibrary();
@@ -360,18 +363,38 @@ function describeBackgroundJob(job) {
   const range = job.from === job.to ? `p. ${job.from}` : `pp. ${job.from}–${job.to}`;
   const total = job.to - job.from + 1;
   if (job.status === 'queued') return `Queued for background study · ${range}`;
-  if (job.status === 'paused') return 'Background study paused · auto-study is working';
   const at = job.ocrPage ? `recognizing text on p. ${job.ocrPage}` : `p. ${job.currentPage ?? job.from}`;
   return `Background study · ${at} (${job.done.length}/${total} done)`;
 }
 
+/**
+ * Paint a job-progress event straight onto the row's status line: no
+ * listLibrary round-trip, so rapid events stay ordered and the page count
+ * ticks live. Returns false when the row has no status line yet (the job
+ * started after the row was built) — the caller then does a full refresh.
+ */
+function paintBackgroundStatus(job) {
+  const row = dom.recentsList?.querySelector(`li[data-entry-id="${CSS.escape(job.libraryId)}"]`);
+  const node = row?.querySelector('.bg-status');
+  if (!node) return false;
+  node.classList.remove('failed');
+  node.removeAttribute('title');
+  node.textContent = describeBackgroundJob(job);
+  return true;
+}
+
 /** Refresh one library row in place when a background job changes state. */
+const rowRefreshGeneration = new Map(); // libraryId -> generation, so a slow
+// listLibrary from an earlier event can't overwrite a newer row state.
 function refreshBackgroundRow(libraryId) {
+  const generation = (rowRefreshGeneration.get(libraryId) ?? 0) + 1;
+  rowRefreshGeneration.set(libraryId, generation);
   const row = dom.recentsList?.querySelector(`li[data-entry-id="${CSS.escape(libraryId)}"]`);
   if (!row) return;
   window.api
     .listLibrary()
     .then((entries) => {
+      if (rowRefreshGeneration.get(libraryId) !== generation) return;
       const entry = entries.find((item) => item.id === libraryId);
       if (!entry) {
         row.remove();
@@ -385,10 +408,31 @@ function refreshBackgroundRow(libraryId) {
 /** Background-study events: keep the library row honest and narrate the big moments. */
 const bgFailures = new Map(); // libraryId -> short error text from the last failed job
 function onBackgroundEvent(event) {
-  const { kind, job } = event;
+  const { kind, job, delta } = event;
   if (kind === 'job-queued' && job) bgFailures.delete(job.libraryId);
   if (kind === 'job-failed' && job) bgFailures.set(job.libraryId, job.error || 'unknown error');
-  if (job) refreshBackgroundRow(job.libraryId);
+
+  if (kind === 'job-progress' && job) {
+    // The page count ticks live, straight onto the row — no listLibrary
+    // round-trip, so rapid events can't resolve out of order and freeze the
+    // row on a stale count.
+    if (!paintBackgroundStatus(job)) refreshBackgroundRow(job.libraryId);
+    // A page the background run finished while this document is open folds
+    // into the reader: its highlights show up and the ledger stays current,
+    // so the foreground never re-studies it.
+    if (delta && state.doc?.libraryId === job.libraryId) {
+      const scopes = mergeBackgroundResults(delta);
+      for (const scope of scopes) app.highlighter?.invalidate(scope);
+      if (scopes.length) {
+        refreshStudyChrome();
+        rebuildTerms();
+        render();
+      }
+    }
+  } else if (job) {
+    refreshBackgroundRow(job.libraryId);
+  }
+
   switch (kind) {
     case 'job-queued':
       toast(`Background study queued for “${job.name}” (pp. ${job.from}–${job.to}).`);
@@ -403,13 +447,28 @@ function onBackgroundEvent(event) {
     }
     case 'job-failed':
       toast(`Background study stopped for “${job.name}”: ${job.error ?? 'unknown error'}`, 'error', 7000);
+      pickupUnfinishedBackgroundPages(job);
       break;
     case 'job-cancelled':
       toast(`Background study cancelled for “${job.name}”.`);
+      pickupUnfinishedBackgroundPages(job);
       break;
     default:
-      break; // progress/paused/resumed/takeover only move the row status
+      break; // progress only moves the row status, handled above
   }
+}
+
+/**
+ * A background job for the open document died before finishing: the
+ * foreground sweep skipped its pages (the job owned them), so hand the
+ * unfinished ones to auto-study now rather than leaving them unstudied.
+ */
+function pickupUnfinishedBackgroundPages(job) {
+  if (!job || state.doc?.libraryId !== job.libraryId) return;
+  if (state.doc.docType !== 'pdf' || !app.viewer) return;
+  const pages = remainingPages(job);
+  if (!pages.length) return;
+  app.autoStudy?.enqueueAll(pages.map((page) => pdfUnit(`page:${page}`)));
 }
 
 /** Right-click menu on a library row. */
@@ -482,7 +541,8 @@ function openBackgroundStudyDialog(entry) {
       el('p', {
         class: 'sub',
         text: `“${entry.name}” will be studied page by page without opening it. ` +
-          'It runs after auto-study, one page at a time, and resumes on its own if interrupted.',
+          'It keeps going while you read — the page you are on is always studied first — ' +
+          'and resumes on its own if interrupted.',
       }),
       el('div', { class: 'field' }, el('label', { text: 'From page' }), fromInput),
       el('div', { class: 'field' }, el('label', { text: 'To page' }), toInput),
@@ -1805,14 +1865,9 @@ function wireShortcuts() {
 /* ------------------------------------------------------------------ */
 
 async function openEntry(libraryId) {
-  // A background job for this document hands its remaining pages to the
-  // reader: the page in flight wraps up, the job retires, and auto-study
-  // takes over from here.
-  const handoffPages = await app.bgStudy?.takeoverFor(libraryId).catch((err) => {
-    console.error('[bgstudy] takeover failed', err);
-    return null;
-  });
-
+  // A background job for this document keeps running: it shares the model
+  // lane with the reader, the page being read is studied first by the
+  // foreground, and its results merge into the open document as they land.
   dom.library.hidden = true;
   dom.reader.hidden = false;
   dom.loading.hidden = false;
@@ -1909,16 +1964,11 @@ async function openEntry(libraryId) {
     }
 
     // Sweep the whole document rather than only what gets scrolled past, so
-    // no page is left unstudied just because it went by quickly.
+    // no page is left unstudied just because it went by quickly. Pages a live
+    // background job still owns are skipped — the job is studying them, and
+    // the page being read jumps the queue below regardless.
     if (doc.docType === 'pdf' && app.settings.autoStudy && app.settings.hasApiKey) {
       app.autoStudy?.enqueueAll(sweepUnits());
-    }
-
-    // Pages a retired background job hadn't reached yet go straight to
-    // auto-study — the user asked for them, so they skip the sweep cap.
-    if (handoffPages?.length) {
-      app.autoStudy?.enqueueAll(handoffPages.map((page) => pdfUnit(`page:${page}`)));
-      toast(`Picked up ${handoffPages.length} page${handoffPages.length === 1 ? '' : 's'} from background study.`);
     }
   } catch (err) {
     dom.loading.hidden = true;
@@ -1992,13 +2042,32 @@ async function retryPageStudy(scope) {
 }
 
 /**
+ * Pages a live background job still owns, as a set of page numbers — or null
+ * when no job is running for the open document. The foreground skips them
+ * (the job's results merge in as they land) instead of studying everything
+ * twice. The page being read is still studied on demand through onPageReady.
+ */
+function backgroundOwnedPages() {
+  const job = state.doc && app.bgStudy?.liveJobFor(state.doc.libraryId);
+  return job ? new Set(remainingPages(job)) : null;
+}
+
+function excludeBackgroundOwned(scopes, owned = backgroundOwnedPages()) {
+  if (!owned) return scopes;
+  return scopes.filter((scope) => {
+    const page = Number(String(scope).split(':')[1]);
+    return !owned.has(page);
+  });
+}
+
+/**
  * Every page worth studying, in reading order, capped so a long book doesn't
  * queue hundreds of requests. Already-studied pages are skipped by the queue.
  */
 function sweepUnits() {
   const cap = Math.max(1, Number(app.settings.autoStudyMaxPages) || 60);
   const scopes = app.viewer.listScopes();
-  const pending = scopes.filter((scope) => !isStudied(scope));
+  const pending = excludeBackgroundOwned(scopes.filter((scope) => !isStudied(scope)));
   if (pending.length > cap) {
     toast(
       `Auto-study is capped at ${cap} pages per document (${pending.length} are unstudied). ` +
@@ -2017,14 +2086,50 @@ function allUnits() {
 }
 
 /** Study every unit that hasn't been studied yet, without waiting for scrolling. */
-function studyDocument() {
+/**
+ * "Study the rest" / "Study document": queue the unstudied remainder.
+ *
+ * PDFs go as a background job — it runs on its own (progress on the library
+ * row, resumable across launches, results merging live into the reader) and
+ * needs only the API key, not the auto-study-while-reading toggle. HTML/DOCX
+ * can't background-study, so the rest goes through the foreground queue
+ * instead — but as an explicit action it skips the toggle gate too.
+ */
+async function studyDocument() {
   if (!requireKey()) return;
-  if (!app.settings.autoStudy) {
-    toast('Auto-study is turned off in Settings.', 'error', 5000);
+  const doc = state.doc;
+  if (!doc || !app.viewer) return;
+  if (doc.docType === 'pdf') {
+    const pages = app.viewer
+      .listScopes()
+      .map((scope) => Number(String(scope).split(':')[1]))
+      .filter((page) => Number.isInteger(page) && !isStudied(`page:${page}`));
+    if (pages.length === 0) {
+      toast('Every page of this document has already been studied.');
+      return;
+    }
+    if (app.bgStudy?.liveJobFor(doc.libraryId)) {
+      toast(
+        `Background study is already running for “${doc.name}” — its results land here as they finish.`,
+        'info',
+        5000
+      );
+      return;
+    }
+    try {
+      await app.bgStudy.addJob({
+        libraryId: doc.libraryId,
+        name: doc.name,
+        from: Math.min(...pages),
+        to: Math.max(...pages),
+      });
+    } catch (err) {
+      toast(err.message, 'error', 5000);
+    }
     return;
   }
-  app.autoStudy.enqueueAll(allUnits());
-  if (app.autoStudy.pending() === 0) toast('Every part of this document has already been studied.');
+  app.autoStudy.enqueueAll(allUnits(), { manual: true });
+  if (app.autoStudy.pending() === 0) toast('Every section of this document has already been studied.');
 }
 
 /** Re-queue the pages that failed, after the user has had a chance to switch models. */
@@ -2123,7 +2228,8 @@ function showViewerStatus(status) {
         6000
       );
     } else if (failed) {
-      toast(`Auto-study failed on ${failed} part${failed === 1 ? '' : 's'} — see the console for details.`, 'error', 6000);
+      const unit = app.viewer?.type === 'pdf' ? 'page' : 'section';
+      toast(`Auto-study failed on ${failed} ${unit}${failed === 1 ? '' : 's'} — see the console for details.`, 'error', 6000);
     }
   }
 }
