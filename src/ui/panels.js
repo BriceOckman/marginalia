@@ -466,7 +466,7 @@ export function renderCards(host, app) {
 
   const header = el(
     'div',
-    { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;' },
+    { class: 'cards-header', style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;' },
     el('span', {
       style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
       text: active ? `${cards.length} of ${all.length} match` : `${all.length} card${all.length === 1 ? '' : 's'}`,
@@ -477,16 +477,17 @@ export function renderCards(host, app) {
       app.render();
     }),
     el('button', {
-      class: 'btn btn-primary',
+      class: 'btn btn-primary card-new-full',
       text: '+ New card',
       title: 'Create a blank card (⌘N)',
       onclick: () => app.newCard(),
     }),
     el('button', {
-      class: 'btn',
-      text: 'Export to Anki',
-      disabled: all.length === 0,
-      onclick: () => app.exportAnki(),
+      class: 'btn btn-primary card-new-compact',
+      text: '+',
+      title: 'Create a blank card (⌘N)',
+      'aria-label': 'New card',
+      onclick: () => app.newCard(),
     })
   );
   host.append(header);
