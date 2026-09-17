@@ -1653,6 +1653,18 @@ button.tag {
   white-space: nowrap;
 }
 
+.section-goto {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.section-goto:hover {
+  color: var(--accent);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
 .section-body {
   padding: 0 11px 11px;
   font-size: 13px;

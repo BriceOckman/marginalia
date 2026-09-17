@@ -788,7 +788,17 @@ function sectionItem(section, app) {
       },
     },
     caret,
-    el('span', { class: 'section-title', text: section.title, title: section.title })
+    el('span', { class: 'section-title', text: section.title, title: section.title }),
+    section.scope
+      ? el('span', {
+          class: 'section-goto',
+          text: 'go to \u2192',
+          onclick: (event) => {
+            event.stopPropagation();
+            app.goToSection(section);
+          },
+        })
+      : null
   );
 
   wrap.append(head, body);
