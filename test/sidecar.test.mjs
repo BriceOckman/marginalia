@@ -15,6 +15,7 @@ import {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'marginalia-sidecar-'));
 const docPath = path.join(tmp, 'paper.pdf');
 fs.writeFileSync(docPath, 'pretend pdf');
+test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('the sidecar sits beside the document', () => {
   assert.equal(sidecarPathFor('/a/b/paper.pdf'), '/a/b/paper.pdf.annotations.json');
