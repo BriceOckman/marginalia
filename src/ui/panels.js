@@ -129,7 +129,9 @@ function studyHeader(app) {
           onclick: () => app.stopStudy(),
         })
       : el('button', {
-          class: 'btn',
+          // The panel's own doing-something button, like "+ New card" on the
+          // Flashcards tab and "Create quiz" on the Quiz tab.
+          class: 'btn btn-primary',
           text: done ? 'Study the rest' : 'Study document',
           title: 'Highlight the vocabulary, with a card for each term, on every unstudied page',
           onclick: () => app.studyDocument(),
