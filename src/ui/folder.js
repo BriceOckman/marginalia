@@ -641,26 +641,28 @@ function renderQuiz(host, app, view) {
   });
   host.append(planLine);
 
-  const fullBox = el('input', { type: 'checkbox' });
-  fullBox.checked = Boolean(view.quizFullCoverage);
-  fullBox.addEventListener('change', () => {
-    app.folderView.quizFullCoverage = fullBox.checked;
-    app.render();
+  const fullOn = Boolean(view.quizFullCoverage);
+  const fullChip = el('button', {
+    class: `chip${fullOn ? ' is-on' : ''}`,
+    text: 'Full coverage',
+    title: fullOn ? 'Click to switch back to standard coverage' : 'Click for a question from every annotated part',
+    onclick: () => {
+      app.folderView.quizFullCoverage = !fullOn;
+      app.render();
+    },
   });
   host.append(
     el(
-      'label',
-      { class: 'checkbox-row', style: 'margin-bottom:8px;' },
-      fullBox,
-      el(
-        'div',
-        {},
-        el('span', { style: 'font-size:12.5px;', text: 'Full coverage \u2014 a question from every annotated part' }),
-        el('div', {
-          class: 'hint',
-          text: `Off: every selected reading is guaranteed a question (floor ${plan.readings.length}). On: every one of the ${plan.unitCount} annotated parts is (floor ${plan.unitCount}).`,
-        })
-      )
+      'div',
+      { style: 'display:flex;align-items:center;gap:10px;margin:2px 0 10px;' },
+      fullChip,
+      el('div', {
+        class: 'hint',
+        style: 'margin:0;',
+        text: fullOn
+          ? `Every one of the ${plan.unitCount} annotated parts gets its own question.`
+          : `Every selected reading is guaranteed a question (floor ${plan.readings.length}).`,
+      })
     )
   );
 
