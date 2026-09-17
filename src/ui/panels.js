@@ -851,7 +851,7 @@ export function renderAsk(host, app) {
               text: `${item.messages.length} message${item.messages.length === 1 ? '' : 's'} · ${relativeTime(item.updatedAt)}`,
             }),
             el('button', {
-              class: 'link-btn',
+              class: 'link-btn danger',
               style: 'margin-left:auto;',
               text: 'Delete',
               onclick: (event) => {
@@ -881,7 +881,7 @@ export function renderAsk(host, app) {
       }),
       el('div', { style: 'flex:1' }),
       el('button', {
-        class: 'link-btn',
+        class: 'link-btn danger',
         text: 'Delete',
         onclick: () => {
           removeConversation(conversation.key);
