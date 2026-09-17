@@ -80,6 +80,20 @@ body {
   height: 100vh;
 }
 
+/* App chrome is interface, not content: dragging across its words must not select them. */
+#app {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* ...but the reading itself, editable fields and card text stay selectable. */
+#app :is(input, textarea, select, [contenteditable="true"]),
+#app #viewer-scroll,
+#app .sheet-doc,
+#app .card-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 /* ---------------- titlebar ---------------- */
 
 .titlebar {
