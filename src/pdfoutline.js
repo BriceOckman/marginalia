@@ -74,10 +74,11 @@ export async function outlineSectionsForBytes(bytes) {
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.mjs', document.baseURI).href;
     workerReady = true;
   }
-  const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+  const loadingTask = pdfjs.getDocument({ data: bytes });
+  const pdf = await loadingTask.promise;
   try {
     return await outlineSections(pdf);
   } finally {
-    await pdf.destroy();
+    await loadingTask.destroy();
   }
 }
