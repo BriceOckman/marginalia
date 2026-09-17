@@ -127,12 +127,22 @@ function renderSetup(app, view) {
     class: 'quiz-count',
     min: String(Math.max(1, plan.minimum)),
     max: String(plan.capacity),
-    value: String(view.requested ?? plan.total),
+    // While typing, other renders (sections landing, study progress) must not
+    // wipe the in-progress value, so it rides on the view until committed.
+    value: String(view.pendingRequested ?? view.requested ?? plan.total),
     style: 'width:84px;',
   });
   countInput.addEventListener('input', () => {
-    app.quizView.requested = Number(countInput.value) || plan.minimum;
-    app.render();
+    view.pendingRequested = countInput.value;
+  });
+
+  const createBtn = el('button', {
+    class: 'btn btn-primary',
+    text: 'Create quiz',
+    style: 'margin-bottom:1px;',
+    title: summary,
+    disabled: plan.units === 0,
+    onclick: () => app.startQuizGeneration(),
   });
 
   wrap.append(
@@ -145,14 +155,7 @@ function renderSetup(app, view) {
         el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
         countInput
       ),
-      el('button', {
-        class: 'btn btn-primary',
-        text: 'Create quiz',
-        style: 'margin-bottom:1px;',
-        title: summary,
-        disabled: plan.units === 0,
-        onclick: () => app.startQuizGeneration(),
-      })
+      createBtn
     )
   );
 
@@ -165,15 +168,14 @@ function renderSetup(app, view) {
     })
   );
 
-  wrap.append(
-    el('div', {
-      style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
-      text:
-        plan.units === 0
-          ? `Select at least one ${unitWord} below to build a quiz.`
-          : describePlan(plan),
-    })
-  );
+  const planLine = el('div', {
+    style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
+    text:
+      plan.units === 0
+        ? `Select at least one ${unitWord} below to build a quiz.`
+        : describePlan(plan),
+  });
+  wrap.append(planLine);
   if (plan.units > 0) {
     wrap.append(
       el('div', {
@@ -195,7 +197,33 @@ function renderSetup(app, view) {
     })
   );
 
-  for (const group of groups) wrap.append(coverageGroup(app, view, group, countByKey));
+  const countSpans = [];
+  for (const group of groups) wrap.append(coverageGroup(app, view, group, countByKey, countSpans));
+
+  // Committing the count must not rebuild the page: the input keeps focus,
+  // and a click that caused the blur (Create quiz) still lands on its button.
+  // Only the plan-dependent bits — the per-page question counts, the plan
+  // line, and the button state — refresh in place.
+  countInput.addEventListener('change', () => {
+    const raw = countInput.value.trim();
+    const n = Number(raw);
+    app.quizView.requested = raw !== '' && Number.isFinite(n) ? n : plan.minimum;
+    view.pendingRequested = undefined;
+    countInput.value = String(app.quizView.requested);
+
+    const next = app.quizPreview();
+    const nextCounts = new Map(next.plan.allocation.map((slot) => [slot.key, slot.count]));
+    for (const [key, span] of countSpans) {
+      const c = nextCounts.get(key);
+      span.textContent = c === undefined ? '' : `${c}Q`;
+    }
+    planLine.textContent =
+      next.plan.units === 0
+        ? `Select at least one ${unitWord} below to build a quiz.`
+        : describePlan(next.plan);
+    createBtn.disabled = next.plan.units === 0;
+  });
+
   wrap.append(renderHistory(app));
   return wrap;
 }
@@ -234,7 +262,7 @@ function coverageGroups(app, units) {
   return groups;
 }
 
-function coverageGroup(app, view, group, countByKey) {
+function coverageGroup(app, view, group, countByKey, countSpans = []) {
   const unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
   const children = group.children;
   const allOn = children.every((unit) => !view.deselected[unit.key]);
@@ -275,6 +303,19 @@ function coverageGroup(app, view, group, countByKey) {
     for (const unit of children) {
       const off = Boolean(view.deselected[unit.key]);
       const count = countByKey.get(unit.key);
+      const rowKids = [
+        el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
+        el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
+        el('span', {
+          class: 'quiz-coverage-notes',
+          text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
+        }),
+      ];
+      if (count !== undefined) {
+        const countSpan = el('span', { class: 'quiz-coverage-count', text: `${count}Q` });
+        countSpans.push([unit.key, countSpan]);
+        rowKids.push(countSpan);
+      }
       body.append(
         el(
           'div',
@@ -287,13 +328,7 @@ function coverageGroup(app, view, group, countByKey) {
               app.render();
             },
           },
-          el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
-          el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
-          el('span', {
-            class: 'quiz-coverage-notes',
-            text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
-          }),
-          count === undefined ? null : el('span', { class: 'quiz-coverage-count', text: `${count}Q` })
+          ...rowKids
         )
       );
     }
