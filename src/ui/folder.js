@@ -1030,6 +1030,15 @@ function renderFolderQuizHistory(app, view) {
               event.stopPropagation();
               app.openReadingQuiz(readingId, quiz.id, Boolean(progress));
             },
+          }),
+          el('button', {
+            class: 'link-btn danger',
+            text: 'Delete',
+            title: `Delete this quiz from \u201c${readingName}\u201d`,
+            onclick: (event) => {
+              event.stopPropagation();
+              app.removeReadingQuiz(readingId, quiz.id);
+            },
           })
         )
       )

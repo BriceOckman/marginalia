@@ -25,6 +25,7 @@ import {
   recordAttempt,
   clearQuizProgress,
   saveQuiz,
+  removeQuiz,
 } from './store.js';
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
@@ -169,6 +170,7 @@ const app = {
   retakeFolderQuiz,
   removeFolderQuiz,
   openReadingQuiz,
+  removeReadingQuiz,
   loadFolderReadingQuizzes,
   renderFolderQuizRunner,
   quizPreview,
@@ -1411,6 +1413,33 @@ async function openReadingQuiz(readingId, quizId, resume = false) {
   await openReadingFromFolder(readingId);
   if (resume) app.resumeQuiz(quizId);
   else app.retakeQuiz(quizId);
+}
+
+/**
+ * Delete one of a reading's quizzes from the folder's Quiz tab. A reading
+ * whose sidecar is live in memory goes through the store; a closed
+ * reading's sidecar is updated through the serialized write chain.
+ */
+async function removeReadingQuiz(readingId, quizId) {
+  try {
+    if (state.doc?.libraryId === readingId) {
+      removeQuiz(quizId);
+    } else {
+      await chainSidecarWrite(readingId, async () => {
+        const sidecar = await window.api.readSidecar(readingId);
+        sidecar.quizzes = (sidecar.quizzes ?? []).filter((quiz) => quiz.id !== quizId);
+        await window.api.writeSidecar(readingId, sidecar);
+      });
+    }
+  } catch (err) {
+    toast(`Could not delete the quiz: ${err.message}`, 'error', 8000);
+    return;
+  }
+  const view = app.folderView;
+  if (view) {
+    view.readingQuizzes = (view.readingQuizzes ?? []).filter((entry) => entry.quiz.id !== quizId);
+    render();
+  }
 }
 
 /** The folder quiz reuses the document quiz's taking/review screens. */
