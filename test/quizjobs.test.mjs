@@ -326,3 +326,122 @@ test('cancel stops a folder job and it never emits done', async () => {
     'a cancelled folder job must not complete'
   );
 });
+
+/* ------------------------------------------------------------------ */
+/* Remakes: avoid the previous quiz's questions                         */
+/* ------------------------------------------------------------------ */
+
+test('a remake filters repeats of the old quiz and tops up with fresh questions', async () => {
+  const spec = { ...specFor(['page:1', 'page:2']), avoid: ['What is the capital of France?'] };
+  // specFor allocates page:1 -> 2 questions, page:2 -> 1.
+  const calls = [];
+  const generate = async ({ unitKey, count, avoid }) => {
+    calls.push({ unitKey, count, avoid: [...avoid] });
+    const round = calls.filter((call) => call.unitKey === unitKey).length;
+    const questions = [];
+    for (let n = 0; n < count; n += 1) {
+      // First attempt parrots the old question once per slot; the retry
+      // round writes fresh questions.
+      const prompt =
+        round === 1 && n === 0 ? 'What is the capital of France?' : `Fresh Q${n + 1} on ${unitKey} (try ${round})`;
+      questions.push({ prompt, choices: ['a', 'b', 'c', 'd'], answerIndex: 0, explanation: 'because' });
+    }
+    return { model: 'fake/model', dropped: 0, questions };
+  };
+  const { emit, donePromise } = collector();
+
+  startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  const quiz = done.quiz;
+  assert.ok(quiz, 'expected a quiz');
+  // Round 1 kept 1 fresh + 1 fresh across the two slots (2 repeats filtered);
+  // round 2 topped both slots back up to their planned counts.
+  assert.equal(quiz.questions.length, 3);
+  assert.ok(quiz.questions.every((q) => !/capital of France/.test(q.prompt)), 'no repeats survive');
+  assert.equal(new Set(quiz.questions.map((q) => q.id)).size, 3, 'question ids stay unique across rounds');
+  assert.deepEqual(
+    quiz.coverage.map((c) => [c.key, c.planned, c.asked]),
+    [
+      ['page:1', 2, 2],
+      ['page:2', 1, 1],
+    ]
+  );
+  // The model was told what to avoid on every call...
+  assert.ok(calls.every((call) => call.avoid.includes('What is the capital of France?')));
+  // ...and the retry round also avoided the fresh questions kept in round 1.
+  for (const key of ['page:1', 'page:2']) {
+    const second = calls.filter((call) => call.unitKey === key)[1];
+    assert.ok(second, `expected a retry call for ${key}`);
+    assert.ok(second.avoid.length > 1, 'retry avoids round-1 questions too');
+  }
+});
+
+test('a remake the material cannot support comes back short, not broken', async () => {
+  const spec = { ...specFor(['page:1']), avoid: ['What is the capital of France?'] };
+  const calls = [];
+  const generate = async ({ unitKey, count, avoid }) => {
+    calls.push({ unitKey, avoid: [...avoid] });
+    // The model can only parrot the old question, whatever it is told.
+    const questions = Array.from({ length: count }, () => ({
+      prompt: 'What is the capital of France?',
+      choices: ['a', 'b', 'c', 'd'],
+      answerIndex: 0,
+      explanation: 'because',
+    }));
+    return { model: 'fake/model', dropped: 0, questions };
+  };
+  const { emit, donePromise } = collector();
+
+  startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  // Every question was a repeat, in both rounds: no quiz, and the old quiz
+  // is left alone by the renderer (it only replaces on success).
+  assert.equal(done.quiz, null);
+  assert.match(done.error, /could not be generated/i);
+  // Exactly one retry round, then it gives up.
+  assert.equal(calls.length, 2);
+});
+
+test('ordinary builds keep near-duplicate questions; only remakes filter', async () => {
+  const spec = specFor(['page:1']);
+  const generate = async ({ count }) => ({
+    model: 'fake/model',
+    dropped: 0,
+    questions: Array.from({ length: count }, () => ({
+      prompt: 'What is the capital of France?',
+      choices: ['a', 'b', 'c', 'd'],
+      answerIndex: 0,
+      explanation: 'because',
+    })),
+  });
+  const { emit, donePromise } = collector();
+
+  startQuizJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  assert.equal(done.quiz.questions.length, 2, 'no avoid list, no filtering');
+});
+
+test('a folder remake filters repeats and reports the shortfall in coverage', async () => {
+  const spec = { ...folderSpec(), avoid: ['Q1 on alpha.pdf — p. 1?'] };
+  const calls = [];
+  const { generate: base } = fakeGenerate();
+  const generate = async (params) => {
+    calls.push({ unitKey: params.unitKey, avoid: [...(params.avoid ?? [])] });
+    return base(params);
+  };
+  const { emit, donePromise } = folderCollector();
+
+  startFolderJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  const quiz = done.quiz;
+  assert.ok(quiz, 'the rest of the quiz should still build');
+  // lib-a page:1 planned 2: the model parrots the avoided question every
+  // time, so both rounds filter it and the slot lands one short.
+  assert.equal(quiz.questions.length, 4);
+  assert.ok(quiz.questions.every((q) => q.prompt !== 'Q1 on alpha.pdf — p. 1?'));
+  assert.equal(
+    quiz.coverage.find((c) => c.key === 'lib-a').units.find((u) => u.key === 'page:1').asked,
+    1
+  );
+  assert.ok(calls.every((call) => call.avoid.includes('Q1 on alpha.pdf — p. 1?')));
+});

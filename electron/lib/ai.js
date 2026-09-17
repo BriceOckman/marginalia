@@ -304,7 +304,7 @@ export async function extractStudyItems({ docTitle, unitLabel, text, maxVocab = 
  *
  * @param notes [{ text, note, kind }] the highlights/notes from this unit
  */
-export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, notes, count }) {
+export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, notes, count, avoid = [] }) {
   const wanted = Math.max(1, Math.floor(count));
   const material = notes
     .map((item, index) => {
@@ -313,6 +313,13 @@ export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, note
       return lines.join('\n');
     })
     .join('\n');
+
+  // A remake passes the previous quiz's questions so the model steers clear
+  // of them; bounded so a long quiz history cannot blow the prompt budget.
+  const alreadyAsked = (Array.isArray(avoid) ? avoid : [])
+    .map((question) => String(question ?? '').trim())
+    .filter(Boolean)
+    .slice(0, 40);
 
   const user = [
     `Document: ${docTitle}`,
@@ -342,6 +349,13 @@ export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, note
     '- Every question must be answerable from the material below alone. Do not use outside knowledge.',
     '- Do not mention "the note", "the text", "the passage" or this instruction in the question.',
     '- No markdown, no commentary, no code fences: the JSON object only.',
+    ...(alreadyAsked.length > 0
+      ? [
+          '',
+          'Already asked in an earlier quiz — do NOT repeat these questions. Write DIFFERENT questions: cover different notes, or ask about the same notes from a different angle.',
+          ...alreadyAsked.map((question) => `  (asked before) ${clamp(question, 200)}`),
+        ]
+      : []),
     '',
     '--- material ---',
     '',

@@ -941,7 +941,7 @@ function renderFolderQuizHistory(app, view) {
         el('p', {
           class: 'anno-quote',
           style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
-          text: 'Generating quiz\u2026',
+          text: job.remake ? 'Remaking quiz\u2026' : 'Generating quiz\u2026',
         }),
         el(
           'div',
@@ -967,7 +967,7 @@ function renderFolderQuizHistory(app, view) {
         el('p', {
           class: 'anno-quote',
           style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
-          text: `Generating quiz… · from \u201c${job.docTitle}\u201d`,
+          text: `${job.remake ? 'Remaking' : 'Generating'} quiz… · from \u201c${job.docTitle}\u201d`,
         }),
         el(
           'div',
@@ -1019,14 +1019,21 @@ function renderFolderQuizHistory(app, view) {
           el('span', { text: relativeTime(item.createdAt) }),
           el('span', { text: best ? `best ${best.right}/${best.total}` : 'not taken' }),
           el('div', { style: 'flex:1' }),
-          el('button', {
-            class: 'link-btn',
-            text: 'Take',
-            onclick: (event) => {
-              event.stopPropagation();
-              app.retakeFolderQuiz(item.id);
-            },
-          }),
+          (() => {
+            const remaking = [...(app.folderQuizJobs ?? [])].some(([, job]) => job.replacesQuizId === item.id);
+            return el('button', {
+              class: 'link-btn',
+              text: 'Remake',
+              title: remaking
+                ? 'A remake is already building'
+                : 'Build a new quiz from the same material, with mostly fresh questions',
+              disabled: remaking,
+              onclick: (event) => {
+                event.stopPropagation();
+                app.remakeFolderQuiz(item.id);
+              },
+            });
+          })(),
           el('button', {
             class: 'link-btn danger',
             text: 'Delete',
@@ -1081,14 +1088,24 @@ function renderFolderQuizHistory(app, view) {
               ? el('span', { text: `best ${best.right}/${best.total}` })
               : el('span', { text: 'not taken' }),
           el('div', { style: 'flex:1' }),
-          el('button', {
-            class: 'link-btn',
-            text: progress ? 'Resume' : 'Take',
-            onclick: (event) => {
-              event.stopPropagation();
-              app.openReadingQuiz(readingId, quiz.id, Boolean(progress));
-            },
-          }),
+          (() => {
+            const remaking = [...(app.quizJobs ?? [])].some(([, job]) => job.replacesQuizId === quiz.id);
+            return el('button', {
+              class: 'link-btn',
+              text: progress ? 'Resume' : 'Remake',
+              title: progress
+                ? undefined
+                : remaking
+                  ? 'A remake is already building'
+                  : 'Build a new quiz from the same material, with mostly fresh questions',
+              disabled: remaking,
+              onclick: (event) => {
+                event.stopPropagation();
+                if (progress) app.openReadingQuiz(readingId, quiz.id, true);
+                else app.remakeReadingQuiz(readingId, quiz.id);
+              },
+            });
+          })(),
           el('button', {
             class: 'link-btn danger',
             text: 'Delete',

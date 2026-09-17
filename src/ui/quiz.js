@@ -421,7 +421,7 @@ function renderGeneratingCards(app) {
         el('p', {
           class: 'anno-quote',
           style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
-          text: 'Generating quiz…',
+          text: job.remake ? 'Remaking quiz…' : 'Generating quiz…',
         }),
         el(
           'div',
@@ -484,15 +484,26 @@ function renderHistory(app) {
               ? el('span', { text: `best ${best.right}/${best.total}` })
               : el('span', { text: 'not taken' }),
           el('div', { style: 'flex:1' }),
-          el('button', {
-            class: 'link-btn',
-            text: progress ? 'Resume' : 'Take',
-            onclick: (event) => {
-              event.stopPropagation();
-              if (progress) app.resumeQuiz(quiz.id);
-              else app.retakeQuiz(quiz.id);
-            },
-          }),
+          (() => {
+            // A remake is already building for this quiz: hold the button
+            // rather than stacking another job.
+            const remaking = [...(app.quizJobs ?? [])].some(([, job]) => job.replacesQuizId === quiz.id);
+            return el('button', {
+              class: 'link-btn',
+              text: progress ? 'Resume' : 'Remake',
+              title: progress
+                ? undefined
+                : remaking
+                  ? 'A remake is already building'
+                  : 'Build a new quiz from the same material, with mostly fresh questions',
+              disabled: remaking,
+              onclick: (event) => {
+                event.stopPropagation();
+                if (progress) app.resumeQuiz(quiz.id);
+                else app.remakeQuiz(quiz.id);
+              },
+            });
+          })(),
           el('button', {
             class: 'link-btn danger',
             text: 'Delete',
