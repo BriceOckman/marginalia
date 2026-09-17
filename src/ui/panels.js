@@ -115,6 +115,7 @@ function studyHeader(app) {
   else coverage = `auto-studied ${done} ${unit}${done === 1 ? '' : 's'}`;
 
   const deferred = app.autoStudy?.deferredCount?.() ?? 0;
+  const allStudied = total > 0 && done >= total;
 
   const controls = el(
     'div',
@@ -133,7 +134,10 @@ function studyHeader(app) {
           // Flashcards tab and "Create quiz" on the Quiz tab.
           class: 'btn btn-primary',
           text: done ? 'Study the rest' : 'Study document',
-          title: 'Highlight the vocabulary, with a card for each term, on every unstudied page',
+          title: allStudied
+            ? 'Every page is already studied'
+            : 'Highlight the vocabulary, with a card for each term, on every unstudied page',
+          disabled: allStudied,
           onclick: () => app.studyDocument(),
         }),
     deferred > 0 && !app.autoStudy?.isRunning()
