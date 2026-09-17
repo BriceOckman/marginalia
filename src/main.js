@@ -67,6 +67,7 @@ import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { applyExclusions, buildUnits, unitsFromAnnotations, createFolderQuiz } from './quiz.js';
+import { outlineSectionsForBytes } from './pdfoutline.js';
 import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
 import { previewQuiz, scoreAttempt } from './quiz.js';
@@ -586,6 +587,52 @@ function openQuizDialog(entry) {
   const includedUnits = () => st.units.filter((unit) => !st.deselected[unit.key]);
   const plan = () => planQuiz(includedUnits(), st.requested);
 
+  /** Cached outline when it is fresh for this sidecar, else []. */
+  function freshOutline(sidecar) {
+    const outline = sidecar.document?.outline ?? [];
+    if (outline.length === 0) return [];
+    const fresh =
+      (sidecar.document?.outlineHash ?? null) === (sidecar.document?.contentHash ?? null);
+    return fresh ? outline : [];
+  }
+
+  /**
+   * Section headers for a closed reading: the cached outline when fresh,
+   * otherwise extracted from the PDF on demand (then cached for next time).
+   */
+  async function dialogSections(entry, sidecar) {
+    const cached = freshOutline(sidecar);
+    if (cached.length > 0) return cached;
+    let doc;
+    try {
+      doc = await window.api.loadDocument(entry.id);
+    } catch {
+      return [];
+    }
+    if (doc.docType !== 'pdf' || !doc.bytes) return [];
+    let sections;
+    try {
+      sections = await outlineSectionsForBytes(doc.bytes);
+    } catch {
+      return [];
+    }
+    const compact = sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      fromPage: section.fromPage,
+      toPage: section.toPage,
+    }));
+    // Cache for next time, serialized with the other closed-reading
+    // sidecar writes so a finishing quiz job cannot clobber it.
+    chainSidecarWrite(entry.id, async () => {
+      const current = await window.api.readSidecar(entry.id);
+      current.document.outline = compact;
+      current.document.outlineHash = current.document.contentHash ?? null;
+      await window.api.writeSidecar(entry.id, current);
+    }).catch(() => {});
+    return sections;
+  }
+
   /** Section groups for the picker: outline sections when known, else one flat group. */
   function dialogGroups(units, sections) {
     if (st.unitWord !== 'page' || sections.length === 0) {
@@ -720,13 +767,7 @@ function openQuizDialog(entry) {
         const sidecar = await window.api.readSidecar(entry.id);
         st.units = unitsFromAnnotations(sidecar.annotations ?? []);
         st.unitWord = sidecar.document?.docType === 'pdf' ? 'page' : 'section';
-        // Group pages under their section headers like the quiz tab does,
-        // using the outline cached when the reading was last opened.
-        const outline = sidecar.document?.outline ?? [];
-        const fresh =
-          outline.length > 0 &&
-          (sidecar.document?.outlineHash ?? null) === (sidecar.document?.contentHash ?? null);
-        st.groups = dialogGroups(st.units, fresh ? outline : []);
+        st.groups = dialogGroups(st.units, await dialogSections(entry, sidecar));
       }
       if (st.groups.length > 0) st.expanded[st.groups[0].id] = true;
     } catch (err) {
@@ -1543,7 +1584,9 @@ async function openEntry(libraryId) {
       .getSections()
       .then((sections) => {
         app.sections = sections;
-        cacheOutline(sections);
+        // The outline may resolve after the reader moved to another reading;
+        // only cache it when this document is still the open one.
+        if (state.doc?.libraryId === doc.libraryId) cacheOutline(sections);
         if (state.tab === 'summary') render();
         // HTML/DOCX have no pages, so study section by section from the top.
         if (doc.docType !== 'pdf') app.autoStudy?.enqueueAll(htmlUnits(sections));
