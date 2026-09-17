@@ -106,7 +106,8 @@ async function run(job, emit) {
         outcomes[index] = { slot, unit, error: err };
       }
       finished += 1;
-      emit('quiz:progress', { jobId: job.id, done: finished, total, label: slot.label });
+      const made = outcomes[index].result?.questions?.length ?? 0;
+      emit('quiz:progress', { jobId: job.id, done: finished, total, label: slot.label, questions: made });
     }
   }
 

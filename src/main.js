@@ -166,7 +166,7 @@ const app = {
   renderFolderQuizRunner,
   quizPreview,
   startQuizGeneration,
-  stopQuizGeneration,
+  stopQuizJob,
   resumeQuiz,
   finishQuiz,
   retakeQuiz,
@@ -728,7 +728,7 @@ function openQuizDialog(entry) {
     buildButton.disabled = true;
     try {
       const jobId = await window.api.quiz.start(spec);
-      quizJobs.set(jobId, { libraryId: entry.id, docTitle: entry.name, fromTab: false });
+      quizJobs.set(jobId, { libraryId: entry.id, docTitle: entry.name, fromTab: false, planned: spec.planned, questionsDone: 0 });
     } catch (err) {
       toast(err.message, 'error', 8000);
       buildButton.disabled = false;
@@ -2371,9 +2371,10 @@ function quizPreview() {
 /**
  * Quiz builds run detached in the main process, so they keep going while the
  * reader looks at another reading — or at none at all. This tracks the live
- * ones: jobId -> { libraryId, docTitle, fromTab }.
+ * ones: jobId -> { libraryId, docTitle, fromTab, planned, questionsDone }.
  */
 const quizJobs = new Map();
+app.quizJobs = quizJobs;
 
 /**
  * Serializes sidecar read-modify-write cycles per reading, so two quiz jobs
@@ -2410,10 +2411,13 @@ function quizJobSpec({ libraryId, docTitle, units, requested, deselected }) {
   };
 }
 
-function onQuizJobProgress({ jobId, done, total, label }) {
-  if (app.quizView?.quizJobId !== jobId) return;
-  app.quizView.progress = { done, total, label };
-  render();
+function onQuizJobProgress({ jobId, questions }) {
+  const job = quizJobs.get(jobId);
+  if (!job) return;
+  job.questionsDone = (job.questionsDone ?? 0) + (questions ?? 0);
+  // Only re-render for the open reading's own jobs; other readings' cards
+  // render when their quiz tab opens.
+  if (job.libraryId === state.doc?.libraryId) render();
 }
 
 async function onQuizJobDone({ jobId, quiz, error }) {
@@ -2423,7 +2427,7 @@ async function onQuizJobDone({ jobId, quiz, error }) {
 
   const wasTabJob = app.quizView?.quizJobId === jobId;
   if (wasTabJob) {
-    app.quizView = quizViewWith({ generating: false, progress: null, quizJobId: null }, app.quizView);
+    app.quizView = quizViewWith({ generating: false, quizJobId: null }, app.quizView);
   }
 
   if (error || !quiz) {
@@ -2505,25 +2509,31 @@ async function startQuizGeneration() {
     toast(err.message, 'error', 8000);
     return;
   }
-  quizJobs.set(jobId, { libraryId: spec.libraryId, docTitle: spec.docTitle, fromTab: true });
-  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null, quizJobId: jobId };
+  quizJobs.set(jobId, { libraryId: spec.libraryId, docTitle: spec.docTitle, fromTab: true, planned: spec.planned, questionsDone: 0 });
+  app.quizView = { ...app.quizView, mode: 'setup', generating: true, quizJobId: jobId };
   render();
 }
 
 /** Stop the in-tab quiz build; the partial quiz is scrapped. */
-async function stopQuizGeneration() {
-  const jobId = app.quizView.quizJobId;
-  if (!jobId || !app.quizView.generating) return;
+/**
+ * Stops a live quiz job and discards its partial results. Called from the
+ * "Stop" action on a generating-quiz card.
+ */
+async function stopQuizJob(jobId) {
+  const job = quizJobs.get(jobId);
+  if (!job) return;
   quizJobs.delete(jobId);
   try {
     await window.api.quiz.cancel(jobId);
   } catch {
     /* the job is already gone */
   }
-  app.quizView = quizViewWith(
-    { mode: 'setup', requested: app.quizView.requested, answers: {} },
-    app.quizView
-  );
+  if (app.quizView?.quizJobId === jobId) {
+    app.quizView = quizViewWith(
+      { mode: 'setup', requested: app.quizView.requested, answers: {} },
+      app.quizView
+    );
+  }
   render();
   toast('Quiz building stopped.');
 }

@@ -2,9 +2,9 @@
  * The Quiz tab: set up a quiz from the Notes, take it one question at a time,
  * then review it with the correct answers and a per-unit breakdown.
  */
-import { listQuizzes, getQuiz, removeQuiz, saveQuizProgress, clearQuizProgress } from '../store.js';
+import { listQuizzes, getQuiz, removeQuiz, saveQuizProgress, clearQuizProgress, state } from '../store.js';
 import { describePlan } from '../quizplan.js';
-import { el, relativeTime, truncate, thinkingIndicator } from '../util.js';
+import { el, relativeTime, truncate } from '../util.js';
 
 function emptyState(title, body) {
   return el('div', { class: 'empty' }, el('strong', { text: title }), body);
@@ -102,40 +102,6 @@ function renderSetup(app, view) {
   const countByKey = new Map(plan.allocation.map((slot) => [slot.key, slot.count]));
   const summary = describeSelection(app, units, deselected);
 
-  if (view.generating) {
-    const progress = view.progress;
-    wrap.append(
-      el(
-        'div',
-        { style: 'padding:8px 0 16px;' },
-        thinkingIndicator(
-          progress?.label
-            ? `Writing questions on ${progress.label} (${progress.done} of ${progress.total})`
-            : 'Writing questions'
-        )
-      )
-    );
-    wrap.append(
-      el('div', {
-        style: 'font-size:11.5px;color:var(--text-faint);line-height:1.5;',
-        text: `One request per part of the reading, so every one of the ${plan.units} gets covered.`,
-      })
-    );
-    wrap.append(
-      el(
-        'div',
-        { style: 'margin-top:12px;' },
-        el('button', {
-          class: 'btn btn-danger',
-          text: 'Stop',
-          title: 'Stop building this quiz and discard it',
-          onclick: () => app.stopQuizGeneration(),
-        })
-      )
-    );
-    return wrap;
-  }
-
   const resumable = listQuizzes()
     .filter((quiz) => quiz.inProgress)
     .sort((a, b) => String(b.inProgress.updatedAt ?? '').localeCompare(String(a.inProgress.updatedAt ?? '')))[0];
@@ -190,10 +156,10 @@ function renderSetup(app, view) {
 
   const createBtn = el('button', {
     class: 'btn btn-primary',
-    text: 'Create quiz',
+    text: view.generating ? 'Generating…' : 'Create quiz',
     style: 'margin-bottom:1px;',
-    title: summary,
-    disabled: plan.units === 0,
+    title: view.generating ? 'A quiz is already building — see its card under Quizzes below.' : summary,
+    disabled: plan.units === 0 || view.generating,
     onclick: () => app.startQuizGeneration(),
   });
 
@@ -440,9 +406,45 @@ function describeSelection(app, units, deselected) {
   return `Selected: ${shown}${names.length > 3 ? `, +${names.length - 3} more` : ''}.`;
 }
 
+/**
+ * Live quiz builds for the open reading, shown as cards at the top of the
+ * Quizzes list: "Generating quiz…" with a running question count and Stop.
+ */
+function renderGeneratingCards(app) {
+  const cards = [];
+  for (const [jobId, job] of app.quizJobs ?? []) {
+    if (job.libraryId !== state.doc?.libraryId) continue;
+    cards.push(
+      el(
+        'div',
+        { class: 'anno' },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: 'Generating quiz…',
+        }),
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: `${job.questionsDone ?? 0} of ${job.planned ?? 0} questions generated` }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Stop',
+            title: 'Stop building this quiz and discard it',
+            onclick: () => app.stopQuizJob(jobId),
+          })
+        )
+      )
+    );
+  }
+  return cards;
+}
+
 function renderHistory(app) {
   const quizzes = listQuizzes();
-  if (quizzes.length === 0) return el('div', {});
+  const generating = renderGeneratingCards(app);
+  if (quizzes.length === 0 && generating.length === 0) return el('div', {});
 
   const wrap = el(
     'div',
@@ -450,9 +452,11 @@ function renderHistory(app) {
     el('div', {
       style:
         'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin-bottom:8px;',
-      text: 'Earlier quizzes',
+      text: 'Quizzes',
     })
   );
+
+  for (const card of generating) wrap.append(card);
 
   for (const quiz of quizzes) {
     const best = (quiz.attempts ?? []).reduce(

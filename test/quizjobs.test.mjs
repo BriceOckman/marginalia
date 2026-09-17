@@ -80,6 +80,13 @@ test('a job builds the quiz: progress, questions, coverage', async () => {
     [1, 2, 3]
   );
   assert.ok(progress.every((e) => e.payload.total === 3 && e.payload.jobId === jobId));
+  // Per-unit progress carries how many questions that unit actually made,
+  // so the renderer can show "N of M questions generated". Completion order
+  // under concurrency is nondeterministic, so assert the sum: 2 + 1 + 1.
+  assert.equal(
+    progress.reduce((sum, e) => sum + e.payload.questions, 0),
+    4
+  );
 
   const quiz = done.quiz;
   assert.equal(quiz.requested, 10);
