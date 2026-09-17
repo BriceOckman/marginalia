@@ -227,6 +227,28 @@ export function recordAttempt(quizId, attempt) {
   return attempt;
 }
 
+/**
+ * An unfinished attempt, so leaving mid-quiz can resume later. Lives on the
+ * quiz in the sidecar, so it survives restarts; cleared when the quiz is
+ * finished or retaken from scratch.
+ */
+export function saveQuizProgress(quizId, { index, answers }) {
+  const quiz = getQuiz(quizId);
+  if (!quiz) return null;
+  quiz.inProgress = { index, answers: { ...answers }, updatedAt: new Date().toISOString() };
+  persist();
+  emit('quizzes');
+  return quiz.inProgress;
+}
+
+export function clearQuizProgress(quizId) {
+  const quiz = getQuiz(quizId);
+  if (!quiz || !quiz.inProgress) return;
+  delete quiz.inProgress;
+  persist();
+  emit('quizzes');
+}
+
 export function removeQuiz(id) {
   if (!state.sidecar?.quizzes) return;
   state.sidecar.quizzes = state.sidecar.quizzes.filter((quiz) => quiz.id !== id);

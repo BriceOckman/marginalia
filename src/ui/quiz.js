@@ -2,7 +2,7 @@
  * The Quiz tab: set up a quiz from the Notes, take it one question at a time,
  * then review it with the correct answers and a per-unit breakdown.
  */
-import { listQuizzes, getQuiz, removeQuiz } from '../store.js';
+import { listQuizzes, getQuiz, removeQuiz, saveQuizProgress, clearQuizProgress } from '../store.js';
 import { describePlan } from '../quizplan.js';
 import { el, relativeTime, truncate, thinkingIndicator } from '../util.js';
 
@@ -18,10 +18,12 @@ export function renderQuiz(host, app) {
   const handlers = {
     onChoose: (questionId, index) => {
       app.quizView.answers[questionId] = index;
+      saveQuizProgress(view.quizId, { index: view.index ?? 0, answers: view.answers });
       app.render();
     },
     onIndex: (index) => {
       app.quizView.index = index;
+      saveQuizProgress(view.quizId, { index, answers: view.answers });
       app.render();
     },
     onFinish: () => app.finishQuiz(),
@@ -132,6 +134,44 @@ function renderSetup(app, view) {
       )
     );
     return wrap;
+  }
+
+  const resumable = listQuizzes()
+    .filter((quiz) => quiz.inProgress)
+    .sort((a, b) => String(b.inProgress.updatedAt ?? '').localeCompare(String(a.inProgress.updatedAt ?? '')))[0];
+  if (resumable && !view.generating) {
+    const done = Object.keys(resumable.inProgress.answers ?? {}).length;
+    wrap.append(
+      el(
+        'div',
+        { class: 'anno', style: 'margin-bottom:16px;' },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: `Quiz in progress — ${done} of ${resumable.questions.length} answered`,
+        }),
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: relativeTime(resumable.inProgress.updatedAt) }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Resume',
+            onclick: () => app.resumeQuiz(resumable.id),
+          }),
+          el('button', {
+            class: 'link-btn danger',
+            text: 'Discard',
+            title: 'Discard this unfinished attempt',
+            onclick: () => {
+              clearQuizProgress(resumable.id);
+              app.render();
+            },
+          })
+        )
+      )
+    );
   }
 
   const countInput = el('input', {
@@ -419,10 +459,12 @@ function renderHistory(app) {
       (top, attempt) => (top && top.right >= attempt.right ? top : attempt),
       null
     );
+    const progress = quiz.inProgress;
+    const answered = progress ? Object.keys(progress.answers ?? {}).length : 0;
     wrap.append(
       el(
         'div',
-        { class: 'anno', onclick: () => app.retakeQuiz(quiz.id) },
+        { class: 'anno', onclick: () => (progress ? app.resumeQuiz(quiz.id) : app.retakeQuiz(quiz.id)) },
         el('p', {
           class: 'anno-quote',
           style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
@@ -432,16 +474,19 @@ function renderHistory(app) {
           'div',
           { class: 'anno-meta', style: 'padding-left:0;' },
           el('span', { text: relativeTime(quiz.createdAt) }),
-          best
-            ? el('span', { text: `best ${best.right}/${best.total}` })
-            : el('span', { text: 'not taken' }),
+          progress
+            ? el('span', { text: `${answered} of ${quiz.questions.length} answered` })
+            : best
+              ? el('span', { text: `best ${best.right}/${best.total}` })
+              : el('span', { text: 'not taken' }),
           el('div', { style: 'flex:1' }),
           el('button', {
             class: 'link-btn',
-            text: 'Take',
+            text: progress ? 'Resume' : 'Take',
             onclick: (event) => {
               event.stopPropagation();
-              app.retakeQuiz(quiz.id);
+              if (progress) app.resumeQuiz(quiz.id);
+              else app.retakeQuiz(quiz.id);
             },
           }),
           el('button', {
@@ -482,7 +527,12 @@ function renderTaking(quiz, view, handlers) {
       }),
       el('span', { class: 'tag', text: question.unitLabel, title: `From ${question.unitLabel}` }),
       el('div', { style: 'flex:1' }),
-      el('button', { class: 'link-btn', text: 'Leave', onclick: () => handlers.onLeave() })
+      el('button', {
+        class: 'link-btn',
+        text: 'Leave',
+        title: 'Leave — your progress is saved, resume anytime',
+        onclick: () => handlers.onLeave(),
+      })
     )
   );
 

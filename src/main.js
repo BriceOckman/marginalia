@@ -22,6 +22,7 @@ import {
   persistNow,
   getQuiz,
   recordAttempt,
+  clearQuizProgress,
 } from './store.js';
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
@@ -164,6 +165,7 @@ const app = {
   quizPreview,
   startQuizGeneration,
   stopQuizGeneration,
+  resumeQuiz,
   finishQuiz,
   retakeQuiz,
   showQuizSource,
@@ -2155,12 +2157,30 @@ function finishQuiz() {
   if (!quiz) return;
   const attempt = scoreAttempt(quiz, app.quizView.answers);
   recordAttempt(quiz.id, attempt);
+  clearQuizProgress(quiz.id);
   app.quizView = quizViewWith({ mode: 'results', quizId: quiz.id, attempt }, app.quizView);
   render();
 }
 
 function retakeQuiz(quizId) {
+  clearQuizProgress(quizId);
   app.quizView = quizViewWith({ mode: 'taking', quizId, index: 0, answers: {} }, app.quizView);
+  state.tab = 'quiz';
+  render();
+}
+
+/** Pick up a quiz left mid-taking, answers and position intact. */
+function resumeQuiz(quizId) {
+  const progress = getQuiz(quizId)?.inProgress;
+  app.quizView = quizViewWith(
+    {
+      mode: 'taking',
+      quizId,
+      index: progress?.index ?? 0,
+      answers: { ...(progress?.answers ?? {}) },
+    },
+    app.quizView
+  );
   state.tab = 'quiz';
   render();
 }
