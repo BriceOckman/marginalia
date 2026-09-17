@@ -1212,10 +1212,166 @@ async function consolidateFolder() {
   }
 }
 
+/**
+ * "Export deck to Anki" from a folder: first pick which files to export.
+ * The deck is the consolidated deck filtered to the selected readings when
+ * one exists (selecting everything is exactly today's behavior), otherwise
+ * the selected readings' own cards.
+ */
 async function exportFolderDeck() {
   const view = app.folderView;
+  const readings = (view.aggregate?.readings ?? [])
+    .map((reading) => ({
+      id: reading.id,
+      name: reading.name,
+      count: reading.flashcards?.length ?? 0,
+    }))
+    .filter((reading) => reading.count > 0);
+  if (readings.length === 0) {
+    toast('No cards to export yet.');
+    return;
+  }
+  openExportDeckDialog(readings);
+}
+
+/** The file picker: checkboxes per reading, all checked by default. */
+function openExportDeckDialog(readings) {
+  const selected = new Set(readings.map((reading) => reading.id));
+  let exportButton;
+  let statusLine;
+
+  const refresh = () => {
+    const n = selected.size;
+    exportButton.disabled = n === 0;
+    exportButton.textContent = n === 0 ? 'Export' : `Export ${n} file${n === 1 ? '' : 's'}`;
+    statusLine.textContent =
+      n === 0
+        ? 'Select at least one file.'
+        : `${[...selected].reduce(
+            (sum, id) => sum + readings.find((reading) => reading.id === id).count,
+            0
+          )} cards across ${n} file${n === 1 ? '' : 's'}.`;
+  };
+
+  const close = openModal((done) => {
+    const list = el(
+      'div',
+      { class: 'pick-list' },
+      ...readings.map((reading) => {
+        const box = el('input', { type: 'checkbox', checked: true });
+        box.addEventListener('change', () => {
+          if (box.checked) selected.add(reading.id);
+          else selected.delete(reading.id);
+          refresh();
+        });
+        const row = el(
+          'label',
+          { class: 'pick-row' },
+          box,
+          el('span', { class: 'pick-name', text: reading.name }),
+          el('span', {
+            class: 'pick-count',
+            text: `${reading.count} card${reading.count === 1 ? '' : 's'}`,
+          })
+        );
+        return row;
+      })
+    );
+
+    exportButton = el('button', {
+      class: 'btn btn-primary',
+      text: '',
+      onclick: () => {
+        done();
+        runExportFolderDeck([...selected]);
+      },
+    });
+    statusLine = el('p', { class: 'hint' });
+
+    const body = el(
+      'div',
+      {},
+      el('h2', { text: 'Export deck to Anki' }),
+      el('p', {
+        class: 'sub',
+        text: 'Choose which files’ notecards go into the .apkg. Everything is checked to start — uncheck what you don’t want.',
+      }),
+      el(
+        'div',
+        { style: 'display:flex;gap:12px;margin-bottom:4px;' },
+        el('button', {
+          class: 'link-btn',
+          text: 'Select all',
+          onclick: () => {
+            readings.forEach((reading) => selected.add(reading.id));
+            list.querySelectorAll('input[type="checkbox"]').forEach((box) => (box.checked = true));
+            refresh();
+          },
+        }),
+        el('button', {
+          class: 'link-btn',
+          text: 'Unselect all',
+          onclick: () => {
+            selected.clear();
+            list.querySelectorAll('input[type="checkbox"]').forEach((box) => (box.checked = false));
+            refresh();
+          },
+        })
+      ),
+      list,
+      el('div', { class: 'field' }, statusLine),
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: () => done() }),
+        exportButton
+      )
+    );
+    refresh();
+    return body;
+  });
+}
+
+/** Build the deck from the selected files and write the .apkg. */
+async function runExportFolderDeck(selectedIds) {
+  const view = app.folderView;
+  const chosen = new Set(selectedIds);
   const deck = view.deck;
-  if (!deck?.cards?.length) return;
+
+  let cards;
+  let consolidated;
+  if (deck?.cards?.length) {
+    // A consolidated card belongs to the export when at least one of the
+    // readings it merged draws from the selection.
+    cards = deck.cards
+      .filter((card) => (card.mergedFrom ?? []).some((source) => chosen.has(source.readingId)))
+      .map((card) => ({
+        front: card.front,
+        back: card.back,
+        source: [...new Set((card.mergedFrom ?? []).map((source) => source.readingName))].join(' · '),
+        // The label rides along as an Anki tag, so the deck can be filtered
+        // by it there as well as here.
+        tags: [...(card.label ? [card.label] : []), ...(card.mergedFrom?.length > 1 ? ['merged'] : [])],
+      }));
+    consolidated = true;
+  } else {
+    cards = (view.aggregate?.readings ?? [])
+      .filter((reading) => chosen.has(reading.id))
+      .flatMap((reading) =>
+        (reading.flashcards ?? []).map((card) => ({
+          front: card.front,
+          back: card.back,
+          source: reading.name,
+          tags: card.tags ?? [],
+        }))
+      );
+    consolidated = false;
+  }
+
+  if (cards.length === 0) {
+    toast('No cards in the selected files.', 'error', 6000);
+    return;
+  }
 
   const name = view.aggregate.folder.name;
   const outPath = await window.api.saveFileDialog({
@@ -1229,15 +1385,8 @@ async function exportFolderDeck() {
     const result = await window.api.exportAnki({
       outPath,
       deckName: name,
-      extraTags: ['marginalia', 'consolidated'],
-      cards: deck.cards.map((card) => ({
-        front: card.front,
-        back: card.back,
-        source: [...new Set((card.mergedFrom ?? []).map((source) => source.readingName))].join(' · '),
-        // The label rides along as an Anki tag, so the deck can be filtered
-        // by it there as well as here.
-        tags: [...(card.label ? [card.label] : []), ...(card.mergedFrom?.length > 1 ? ['merged'] : [])],
-      })),
+      extraTags: consolidated ? ['marginalia', 'consolidated'] : ['marginalia'],
+      cards,
     });
     toast(`Exported ${result.exported} cards to “${result.deck}”.`, 'info', 6000);
     window.api.showItemInFolder(result.path);

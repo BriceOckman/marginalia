@@ -372,8 +372,15 @@ function renderCards(host, app, view) {
             title: 'Find overlapping cards across these readings and merge them into one deck',
             onclick: () => app.consolidateFolder(),
           }),
-      deck.cards.length && !consolidating
-        ? el('button', { class: 'btn', text: 'Export deck to Anki', onclick: () => app.exportFolderDeck() })
+      // Exporting works before consolidation too: without a consolidated
+      // deck the picker exports the selected readings' own cards.
+      source.length && !consolidating
+        ? el('button', {
+            class: 'btn',
+            text: 'Export deck to Anki',
+            title: 'Pick which files’ notecards go into the .apkg',
+            onclick: () => app.exportFolderDeck(),
+          })
         : null
     )
   );
