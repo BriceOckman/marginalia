@@ -7,6 +7,7 @@ import {
   removeFlashcard,
   getSectionSummary,
   getConversation,
+  removeConversation,
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
@@ -830,26 +831,36 @@ export function renderAsk(host, app) {
         })
       );
       for (const item of [...conversations].reverse()) {
-        host.append(
-          el(
-            'div',
-            {
-              class: 'anno',
-              onclick: () => {
-                app.activeConversationKey = item.key;
-                app.render();
-              },
+        const card = el(
+          'div',
+          {
+            class: 'anno',
+            onclick: () => {
+              app.activeConversationKey = item.key;
+              app.render();
             },
-            el('p', {
-              class: 'anno-quote is-clamped',
-              text: truncate(item.passage || item.messages[0]?.content || 'Question', 160),
-            }),
-            el('div', {
-              class: 'anno-meta',
-              text: `${item.messages.length} message${item.messages.length === 1 ? '' : 's'} · ${relativeTime(item.updatedAt)}`,
-            })
-          )
+          },
+          el('p', {
+            class: 'anno-quote is-clamped',
+            text: truncate(item.passage || item.messages[0]?.content || 'Question', 160),
+          }),
+          el('div', {
+            class: 'anno-meta',
+            text: `${item.messages.length} message${item.messages.length === 1 ? '' : 's'} · ${relativeTime(item.updatedAt)}`,
+          })
         );
+        card.append(
+          el('button', {
+            class: 'convo-delete',
+            text: '\u00d7',
+            title: 'Delete this conversation',
+            onclick: (event) => {
+              event.stopPropagation();
+              removeConversation(item.key);
+            },
+          })
+        );
+        host.append(card);
       }
     }
     return;
@@ -868,6 +879,15 @@ export function renderAsk(host, app) {
         },
       }),
       el('div', { style: 'flex:1' }),
+      el('button', {
+        class: 'link-btn',
+        text: 'Delete',
+        onclick: () => {
+          removeConversation(conversation.key);
+          app.activeConversationKey = null;
+          app.render();
+        },
+      }),
       conversation.annotationId
         ? el('button', {
             class: 'link-btn',
