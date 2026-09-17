@@ -953,6 +953,14 @@ function renderFolderQuizHistory(app, view) {
               event.stopPropagation();
               app.retakeFolderQuiz(item.id);
             },
+          }),
+          el('button', {
+            class: 'link-btn danger',
+            text: 'Delete',
+            onclick: (event) => {
+              event.stopPropagation();
+              app.removeFolderQuiz(item.id);
+            },
           })
         )
       )

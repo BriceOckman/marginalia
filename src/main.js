@@ -166,6 +166,7 @@ const app = {
   startFolderQuiz,
   stopFolderQuizJob,
   retakeFolderQuiz,
+  removeFolderQuiz,
   renderFolderQuizRunner,
   quizPreview,
   startQuizGeneration,
@@ -1358,6 +1359,21 @@ async function onFolderQuizJobDone({ jobId, quiz, error }) {
 function retakeFolderQuiz(quizId) {
   app.folderView.tab = 'quiz';
   app.folderView.quizState = { mode: 'taking', quizId, index: 0, answers: {} };
+  render();
+}
+
+/** Drop a folder quiz from the folder's quiz file. */
+async function removeFolderQuiz(quizId) {
+  const view = app.folderView;
+  if (!view) return;
+  const quizzes = (view.quizzes ?? []).filter((quiz) => quiz.id !== quizId);
+  view.quizzes = quizzes;
+  if (view.quizState?.quizId === quizId) view.quizState = { mode: 'setup' };
+  try {
+    await window.api.folders.writeQuizzes(view.id, quizzes);
+  } catch (err) {
+    toast(`Could not delete the quiz: ${err.message}`, 'error', 8000);
+  }
   render();
 }
 
