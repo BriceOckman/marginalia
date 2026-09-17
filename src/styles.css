@@ -186,8 +186,16 @@ body.platform-darwin .titlebar-inner {
   transition: background 0.12s, border-color 0.12s;
 }
 
-.btn:hover {
+/*
+ * Reaching for a button colors it, the way Delete has always colored itself:
+ * the label and the border take the accent. Delete keeps its own danger color
+ * (see .link-btn.danger), so the one button that cannot be undone still reads
+ * differently from the rest.
+ */
+.btn:hover:not(:disabled) {
   background: var(--surface-2);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .btn:active {
@@ -206,15 +214,23 @@ body.platform-darwin .titlebar-inner {
   font-weight: 600;
 }
 
-.btn-primary:hover {
+/* The accent is this button's background, so it keeps its white label. */
+.btn-primary:hover:not(:disabled) {
   filter: brightness(1.07);
   background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
 
 .btn-ghost {
   border-color: transparent;
   background: transparent;
   color: var(--text-dim);
+}
+
+/* A ghost stays borderless when reached for; only its label takes the accent. */
+.btn-ghost:hover:not(:disabled) {
+  border-color: transparent;
 }
 
 .btn-icon {
@@ -329,6 +345,14 @@ body.platform-darwin .titlebar-inner {
 
 .recents li:hover .link-btn {
   opacity: 1;
+}
+
+.recents li:hover .recent-name {
+  color: var(--accent);
+}
+
+.folders li:hover .recent-name {
+  color: var(--accent);
 }
 
 .recent-main {
@@ -1084,6 +1108,10 @@ button.tag {
   gap: 5px;
 }
 
+.tab:hover {
+  color: var(--accent);
+}
+
 .tab.is-active {
   color: var(--text);
   border-bottom-color: var(--accent);
@@ -1250,7 +1278,7 @@ button.tag {
 
 .link-btn:hover {
   background: var(--surface);
-  color: var(--text);
+  color: var(--accent);
 }
 
 .link-btn.danger:hover {
@@ -1684,6 +1712,12 @@ button.tag {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.12s;
+}
+
+/* The whole header answers the pointer, not only the words you are over. */
+.section-head:hover .section-title {
+  color: var(--accent);
 }
 
 .section-goto {
@@ -2507,6 +2541,10 @@ select:focus {
 
 .folder-readings li:hover .link-btn {
   opacity: 1;
+}
+
+.folder-readings li:hover .recent-name {
+  color: var(--accent);
 }
 
 .folder-filters {
