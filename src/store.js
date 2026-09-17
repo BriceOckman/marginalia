@@ -380,6 +380,14 @@ export function upsertConversation(key, { annotationId = null, passage = '', mes
   return conversation;
 }
 
+export function removeConversation(key) {
+  const { sidecar } = state;
+  if (!sidecar?.conversations) return;
+  sidecar.conversations = sidecar.conversations.filter((item) => item.key !== key);
+  persist();
+  emit('conversations');
+}
+
 /* ---------------- note sheets ---------------- */
 
 /**
