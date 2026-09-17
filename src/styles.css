@@ -1000,6 +1000,28 @@ button.tag {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* The cards header is a container: when the tab gets narrow, the full
+   "+ New card" button would wrap into a tall stack, so it swaps for a
+   compact "+" the height of the search box. */
+.cards-header {
+  container-type: inline-size;
+}
+
+.card-new-compact {
+  display: none;
+  font-size: 12.5px;
+  padding: 5px 11px;
+}
+
+@container (max-width: 340px) {
+  .cards-header .card-new-full {
+    display: none;
+  }
+  .cards-header .card-new-compact {
+    display: inline-block;
+  }
+}
+
 .hl.has-note::after {
   content: '';
   position: absolute;
