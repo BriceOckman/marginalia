@@ -2697,8 +2697,20 @@ function onQuizJobProgress({ jobId, questions }) {
   if (!job) return;
   job.questionsDone = (job.questionsDone ?? 0) + (questions ?? 0);
   // Only re-render for the open reading's own jobs; other readings' cards
-  // render when their quiz tab opens.
-  if (job.libraryId === state.doc?.libraryId) render();
+  // render when their quiz tab opens — except a folder showing this reading,
+  // whose generating card should tick live too.
+  if (job.libraryId === state.doc?.libraryId) {
+    render();
+    return;
+  }
+  const view = app.folderView;
+  if (
+    view?.id &&
+    !dom.folder.hidden &&
+    (view.aggregate?.readings ?? []).some((reading) => reading.id === job.libraryId)
+  ) {
+    render();
+  }
 }
 
 async function onQuizJobDone({ jobId, quiz, error }) {

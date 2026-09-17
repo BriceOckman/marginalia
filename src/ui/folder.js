@@ -907,10 +907,16 @@ function renderFolderQuizHistory(app, view) {
   }
   const readingQuizzes = view.readingQuizzes ?? [];
 
+  // Reading-level builds (right-click "Generate quiz…" or a reading's own
+  // Quiz tab) for readings in this folder also surface here.
+  const readingIds = new Set((view.aggregate?.readings ?? []).map((reading) => reading.id));
+  const readingJobs = [...(app.quizJobs ?? [])].filter(([, job]) => readingIds.has(job.libraryId));
+
   if (
     liveJobs.length === 0 &&
     history.length === 0 &&
     readingQuizzes.length === 0 &&
+    readingJobs.length === 0 &&
     !view.readingQuizzesLoading
   ) {
     return el('div', {});
@@ -947,6 +953,34 @@ function renderFolderQuizHistory(app, view) {
             text: 'Stop',
             title: 'Stop building this quiz and discard it',
             onclick: () => app.stopFolderQuizJob(jobId),
+          })
+        )
+      )
+    );
+  }
+
+  for (const [jobId, job] of readingJobs) {
+    wrap.append(
+      el(
+        'div',
+        { class: 'anno' },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: `Generating quiz… · from \u201c${job.docTitle}\u201d`,
+        }),
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', {
+            text: `${job.questionsDone ?? 0} of ${job.planned ?? 0} questions generated`,
+          }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Stop',
+            title: 'Stop building this quiz and discard it',
+            onclick: () => app.stopQuizJob(jobId),
           })
         )
       )
