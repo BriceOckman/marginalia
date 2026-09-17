@@ -351,6 +351,10 @@ body.platform-darwin .titlebar-inner {
   color: var(--accent);
 }
 
+.folders li:hover .recent-name {
+  color: var(--accent);
+}
+
 .recent-main {
   flex: 1;
   min-width: 0;
