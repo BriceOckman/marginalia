@@ -1100,6 +1100,10 @@ button.tag {
   gap: 5px;
 }
 
+.tab:hover {
+  color: var(--accent);
+}
+
 .tab.is-active {
   color: var(--text);
   border-bottom-color: var(--accent);
