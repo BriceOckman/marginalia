@@ -74,6 +74,13 @@ about 48 characters of context on each side. On reopening, the app first checks 
 stored offset still holds the exact text; if not, it scores every occurrence of the quote by how
 much of the recorded context it reproduces and picks the best one. This means:
 
+A highlight's **note is written by clicking it**. Click the passage on its card, or the *Add a
+note…* line under it, and the caret lands in the note ready to type — there is no button to press
+and no Save: what you write is stored as you write it, the way the notes sheet is, and the box
+closes when you click away. `Esc` puts back what was there before, for a change you did not mean
+to make. The passage itself is never editable: it is what the document says, and the anchor
+matches on it.
+
 - Highlights survive a document being re-flowed, re-paginated, or lightly edited.
 - Repeated sentences resolve to the *right* occurrence, not the first one.
 - Text that was deleted resolves to nothing rather than silently to the wrong place. Those
@@ -117,8 +124,8 @@ highlight. Clicking the quote later scrolls the reading back to that passage and
 the same anchoring highlights use, so it survives a zoom change and a reflow. Deleting the quote
 from the sheet drops its stored anchor with it.
 
-With the sheet **closed**, Note does what it always did: highlights the passage in the default
-color and opens a margin note on it in the Highlights tab. One button, and it says which of the
+With the sheet **closed**, Note does what it always did: highlights the passage as a *key point*
+and puts the caret in its margin note on the Highlights tab. One button, and it says which of the
 two it will do before you press it.
 
 Everything autosaves as you type, into the reading's own `annotations.json`. A sheet written

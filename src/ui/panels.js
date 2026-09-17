@@ -8,7 +8,7 @@ import {
   getSectionSummary,
   getConversation,
 } from '../store.js';
-import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
+import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
@@ -43,32 +43,48 @@ function emptyState(title, body) {
  */
 let openNote = null; // { id, draft }
 
+/**
+ * True while this panel is rebuilding itself.
+ *
+ * Detaching the note box blurs it, and that blur cannot be told from the
+ * reader clicking away unless the panel says which it is: asking the DOM does
+ * not work, because the browser fires the blur before the removal has settled
+ * and the box still reports itself as connected.
+ */
+let rebuilding = false;
+
 export function renderHighlights(host, app) {
   const annotations = [...(state.sidecar?.annotations ?? [])].sort(compareAnnotations);
   // Whether the reader was typing in the note box, so the caret can go back
   // where it was rather than being handed to the document.
   const wasTyping = host.contains(document.activeElement) && document.activeElement?.tagName === 'TEXTAREA';
-  host.replaceChildren();
 
-  host.append(studyHeader(app));
-  const failures = studyFailures();
-  if (failures.length > 0) host.append(studyFailureNotice(failures, app));
+  rebuilding = true;
+  try {
+    host.replaceChildren();
 
-  if (annotations.length === 0) {
-    host.append(
-      emptyState(
-        'No highlights yet',
-        'Select any text in the document to highlight it, attach a note, or turn it into a flashcard.'
-      )
-    );
-    return;
+    host.append(studyHeader(app));
+    const failures = studyFailures();
+    if (failures.length > 0) host.append(studyFailureNotice(failures, app));
+
+    if (annotations.length === 0) {
+      host.append(
+        emptyState(
+          'No highlights yet',
+          'Select any text in the document to highlight it, attach a note, or turn it into a flashcard.'
+        )
+      );
+      return;
+    }
+
+    for (const annotation of annotations) {
+      host.append(noteCard(annotation, app));
+    }
+
+    restoreNoteEditor(host, annotations, app, wasTyping);
+  } finally {
+    rebuilding = false;
   }
-
-  for (const annotation of annotations) {
-    host.append(noteCard(annotation, app));
-  }
-
-  restoreNoteEditor(host, annotations, app, wasTyping);
 }
 
 /** Put the note box back after a rebuild, with its draft and its caret. */
@@ -215,9 +231,15 @@ function noteCard(annotation, app) {
     quote
   );
 
-  if (annotation.note?.trim()) {
-    card.append(el('div', { class: 'anno-note', text: annotation.note }));
-  }
+  // The note is written by clicking it, and the passage starts the same note.
+  // The passage itself is never editable: it is what the document says, and
+  // the anchor matches on it.
+  card.append(noteDisplay(annotation, annotation.note, card, app));
+  quote.addEventListener('click', (event) => {
+    event.stopPropagation();
+    app.focusAnnotation(annotation.id);
+    openNoteEditor(card, annotation, app);
+  });
 
   const meta = el('div', { class: 'anno-meta' });
   meta.append(typeChip(annotation, app));
@@ -239,10 +261,6 @@ function noteCard(annotation, app) {
 
   const actions = el('div', { class: 'anno-actions' });
   actions.append(
-    linkButton(annotation.note ? 'Edit note' : 'Note', (event) => {
-      event.stopPropagation();
-      openNoteEditor(card, annotation, app);
-    }),
     linkButton('Card', (event) => {
       event.stopPropagation();
       app.createCardFromAnnotation(annotation.id);
@@ -267,6 +285,30 @@ function linkButton(label, onClick, extra = '') {
 }
 
 /**
+ * The note as it reads when it is not being written: a line of text, or an
+ * invitation to write one. Clicking it opens the box.
+ */
+function noteDisplay(annotation, text, card, app) {
+  const note = String(text ?? '').trim();
+  const node = el('div', {
+    class: `anno-note${note ? '' : ' is-empty'}`,
+    text: note || 'Add a note…',
+  });
+  node.addEventListener('click', (event) => {
+    event.stopPropagation();
+    app.focusAnnotation?.(annotation.id);
+    openNoteEditor(card, annotation, app);
+  });
+  return node;
+}
+
+/**
+ * The note on a highlight, edited in place.
+ *
+ * There is no Save: the note is written as it is typed, the way the notes
+ * sheet is, and the box closes when you click away. Escape puts back what was
+ * there when you started, for a change you did not mean to make.
+ *
  * @param opts.draft  text to put in the box instead of the stored note (a
  *                    draft being restored after a rebuild)
  * @param opts.focus  whether to put the caret in the box
@@ -274,51 +316,68 @@ function linkButton(label, onClick, extra = '') {
 function openNoteEditor(card, annotation, app, { draft = null, focus = true } = {}) {
   const existing = card.querySelector('.note-editor');
   if (existing) {
-    existing.remove();
-    openNote = null;
+    if (focus) existing.querySelector('textarea')?.focus();
     return;
   }
-  const textarea = el('textarea', { rows: 3, placeholder: 'Your note…' });
-  textarea.value = draft ?? annotation.note ?? '';
+
+  const textarea = el('textarea', { class: 'anno-note-input', rows: 3, placeholder: 'Your note…' });
+  const before = annotation.note ?? '';
+  textarea.value = draft ?? before;
   openNote = { id: annotation.id, draft: textarea.value };
+
+  const save = debounce(() => updateAnnotation(annotation.id, { note: textarea.value.trim() }), 500);
+  let closing = false;
+
+  /**
+   * Put the plain note back in the box's place.
+   *
+   * Deliberately not a re-render: this runs from a blur handler, and a blur
+   * can be the panel rebuilding around it — asking for another rebuild from
+   * inside that one is what made the browser complain about a node moving
+   * mid-replace.
+   */
+  const close = (text) => {
+    if (closing) return;
+    closing = true;
+    openNote = null;
+    if (editor.isConnected) editor.replaceWith(noteDisplay(annotation, text, card, app));
+  };
+
   textarea.addEventListener('input', () => {
     openNote = { id: annotation.id, draft: textarea.value };
+    save();
   });
-  const editor = el(
-    'div',
-    { class: 'note-editor', style: 'margin-top:8px;padding-left:9px;' },
-    textarea,
-    el(
-      'div',
-      { style: 'display:flex;gap:6px;justify-content:flex-end;margin-top:6px;' },
-      el('button', {
-        class: 'btn',
-        text: 'Cancel',
-        onclick: (event) => {
-          event.stopPropagation();
-          openNote = null;
-          editor.remove();
-        },
-      }),
-      el('button', {
-        class: 'btn btn-primary',
-        text: 'Save',
-        onclick: (event) => {
-          event.stopPropagation();
-          // Cleared before the redraw, or the box would be restored onto the
-          // note it just saved.
-          openNote = null;
-          updateAnnotation(annotation.id, { note: textarea.value.trim() });
-          app.refreshHighlights();
-        },
-      })
-    )
-  );
+  textarea.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      save.cancel?.();
+      textarea.value = before;
+      updateAnnotation(annotation.id, { note: before.trim() });
+      textarea.blur();
+    }
+  });
+  textarea.addEventListener('blur', () => {
+    const text = textarea.value.trim();
+    save.cancel?.();
+
+    // Two very different things look like a blur. The reader clicking away is
+    // one, and the box should close. The panel rebuilding around the box is
+    // the other — the browser blurs a node it detaches — and there the box is
+    // about to be put back, draft and caret and all, so it must not be
+    // forgotten on the way through.
+    if (!rebuilding) close(text);
+
+    if (text !== (annotation.note ?? '').trim()) updateAnnotation(annotation.id, { note: text });
+  });
+
+  const editor = el('div', { class: 'note-editor' }, textarea);
   editor.addEventListener('click', (event) => event.stopPropagation());
-  card.append(editor);
+  card.querySelector('.anno-note')?.replaceWith(editor);
+
   if (focus) {
     textarea.focus();
-    // A restored draft keeps the caret at the end, where the typing stopped.
+    // The caret goes to the end, where writing carries on from.
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
   }
 }

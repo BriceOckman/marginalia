@@ -1186,6 +1186,39 @@ button.tag {
   border-top: 1px dashed var(--border);
   padding-top: 6px;
   margin-top: 6px;
+  cursor: text;
+  border-radius: 4px;
+}
+
+.anno-note:hover {
+  color: var(--text);
+}
+
+/* A highlight with no note still offers somewhere to start writing. */
+.anno-note.is-empty {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+/* The note being written: the same place, now a box. */
+.note-editor {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.anno-note-input {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 6px 8px;
+  resize: vertical;
+  outline: none;
 }
 
 .anno-meta {
