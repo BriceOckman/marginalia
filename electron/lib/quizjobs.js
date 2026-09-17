@@ -30,6 +30,35 @@ function shuffle(list) {
   return out;
 }
 
+/** Repeat detection for remakes: near-verbatim repeats of an earlier quiz's questions. */
+function normPrompt(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isRepeat(prompt, avoidList) {
+  const current = normPrompt(prompt);
+  if (current.length < 12) return false;
+  return (avoidList ?? []).some((old) => {
+    const previous = normPrompt(old);
+    if (previous.length < 12) return false;
+    if (current === previous) return true;
+    // One phrasing contains the other and they are close in length: the
+    // model reworded slightly rather than writing a new question.
+    const [shorter, longer] =
+      current.length < previous.length ? [current, previous] : [previous, current];
+    return longer.includes(shorter) && shorter.length / longer.length > 0.6;
+  });
+}
+
+function cleanAvoid(avoid) {
+  if (!Array.isArray(avoid)) return [];
+  return avoid.map((item) => String(item ?? '').trim()).filter(Boolean);
+}
+
 /** Round-robin the units so consecutive questions come from different parts of the reading. */
 function interleaveByUnit(questions) {
   const groups = new Map();
@@ -55,7 +84,8 @@ function interleaveByUnit(questions) {
 
 /**
  * @param spec { libraryId, docTitle, units:[{key,label,notes:[{id,text,note,kind}]}],
- *               allocation:[{key,label,count}], requested, planned, fullCoverage }
+ *               allocation:[{key,label,count}], requested, planned, fullCoverage,
+ *               avoid?:[prompt] — earlier-quiz questions a remake must steer clear of }
  * @param emit (channel, payload) => void — quiz:progress / quiz:done
  * @param deps { generateQuizQuestions } — the model call
  * @returns the job id; the build runs detached.
@@ -95,59 +125,104 @@ async function runPool(total, job, fn) {
 async function run(job, emit) {
   const { spec, generate } = job;
   const byKey = new Map(spec.units.map((unit) => [unit.key, unit]));
-  const total = spec.allocation.length;
-  const outcomes = new Array(total);
+  // A remake passes the previous quiz's questions: the prompt steers clear
+  // of them and anything that still slips through is filtered below. Newly
+  // kept questions join the list so a retry round avoids those too.
+  // Ordinary builds skip all of this and behave exactly as before.
+  const avoid = cleanAvoid(spec.avoid);
+  const filtering = avoid.length > 0;
+  const seen = [...avoid];
+
   let finished = 0;
-
-  await runPool(total, job, async (index) => {
-    const slot = spec.allocation[index];
-    const unit = byKey.get(slot.key);
-    try {
-      const result = await generate({
-        docTitle: spec.docTitle,
-        unitKey: unit.key,
-        unitLabel: unit.label,
-        notes: unit.notes.map((note) => ({ text: note.text, note: note.note, kind: note.kind })),
-        count: slot.count,
-      });
-      outcomes[index] = { slot, unit, result };
-    } catch (err) {
-      outcomes[index] = { slot, unit, error: err };
-    }
-    finished += 1;
-    const made = outcomes[index].result?.questions?.length ?? 0;
-    emit('quiz:progress', { jobId: job.id, done: finished, total, label: slot.label, questions: made });
-  });
-  // Cancelled: the renderer already reset its UI; a partial quiz is scrapped.
-  if (job.cancelled) return;
-
+  let totalSlots = spec.allocation.length;
   const questions = [];
   const missed = [];
+  const keptCount = new Map();
+  const seqByUnit = new Map();
   let model = null;
   let dropped = 0;
 
-  for (const outcome of outcomes) {
-    if (!outcome) continue;
-    const { slot } = outcome;
-    if (outcome.error) {
-      missed.push({ key: slot.key, label: slot.label, reason: outcome.error.message });
-      continue;
+  /** One pool pass over work items; returns repeat shortfalls for a retry round. */
+  async function pass(work) {
+    const outcomes = new Array(work.length);
+    await runPool(work.length, job, async (index) => {
+      const { slot, unit, count } = work[index];
+      try {
+        const result = await generate({
+          docTitle: spec.docTitle,
+          unitKey: unit.key,
+          unitLabel: unit.label,
+          notes: unit.notes.map((note) => ({ text: note.text, note: note.note, kind: note.kind })),
+          count,
+          avoid: seen,
+        });
+        outcomes[index] = { slot, unit, count, result };
+      } catch (err) {
+        outcomes[index] = { slot, unit, count, error: err };
+      }
+      finished += 1;
+      const made = outcomes[index].result?.questions?.length ?? 0;
+      emit('quiz:progress', { jobId: job.id, done: finished, total: totalSlots, label: slot.label, questions: made });
+    });
+
+    const shortfalls = [];
+    for (const outcome of outcomes) {
+      if (!outcome) continue;
+      const { slot, unit, count, error, result } = outcome;
+      if (error || !unit) {
+        missed.push({ key: slot.key, label: slot.label, reason: error?.message ?? 'notes not found' });
+        continue;
+      }
+      model = model ?? result.model;
+      dropped += result.dropped ?? 0;
+      let kept = 0;
+      for (const question of result.questions ?? []) {
+        const seq = seqByUnit.get(unit.key) ?? 0;
+        seqByUnit.set(unit.key, seq + 1);
+        const usable = {
+          id: `${unit.key}:${seq}`,
+          unitKey: unit.key,
+          unitLabel: unit.label,
+          prompt: question.prompt,
+          choices: question.choices,
+          answerIndex: question.answerIndex,
+          explanation: question.explanation,
+          sourceIds: unit.notes.map((note) => note.id),
+        };
+        if (filtering && isRepeat(usable.prompt, seen)) {
+          dropped += 1;
+          continue;
+        }
+        seen.push(usable.prompt);
+        kept += 1;
+        questions.push(usable);
+      }
+      keptCount.set(slot.key, (keptCount.get(slot.key) ?? 0) + kept);
+      if (kept < count) shortfalls.push({ slot, unit, count: count - kept });
     }
-    const { unit, result } = outcome;
-    model = model ?? result.model;
-    dropped += result.dropped ?? 0;
-    const usable = result.questions.map((question, n) => ({
-      id: `${unit.key}:${n}`,
-      unitKey: unit.key,
-      unitLabel: unit.label,
-      prompt: question.prompt,
-      choices: question.choices,
-      answerIndex: question.answerIndex,
-      explanation: question.explanation,
-      sourceIds: unit.notes.map((note) => note.id),
-    }));
-    if (usable.length === 0) missed.push({ key: unit.key, label: unit.label, reason: 'no usable questions' });
-    questions.push(...usable);
+    return shortfalls;
+  }
+
+  let shortfalls = await pass(
+    spec.allocation.map((slot) => ({ slot, unit: byKey.get(slot.key), count: slot.count }))
+  );
+  // Cancelled: the renderer already reset its UI; a partial quiz is scrapped.
+  if (job.cancelled) return;
+
+  // A remake aims for mostly-fresh questions: one more round covers whatever
+  // the repeat filter removed, so the quiz still lands near its planned size.
+  // When the material genuinely cannot support it, the shortfall stands —
+  // the 75% target is best effort.
+  if (filtering && shortfalls.length > 0 && !job.cancelled) {
+    totalSlots += shortfalls.length;
+    await pass(shortfalls);
+  }
+  if (job.cancelled) return;
+
+  for (const slot of spec.allocation) {
+    if ((keptCount.get(slot.key) ?? 0) === 0 && !missed.some((entry) => entry.key === slot.key)) {
+      missed.push({ key: slot.key, label: slot.label, reason: 'no usable questions' });
+    }
   }
 
   if (questions.length === 0) {
@@ -217,79 +292,114 @@ async function runFolder(job, emit) {
   for (const reading of spec.readings) {
     const byKey = new Map((reading.units ?? []).map((unit) => [unit.key, unit]));
     for (const slot of reading.allocation ?? []) {
-      slots.push({ reading, slot, unit: byKey.get(slot.key) });
+      slots.push({ reading, slot, unit: byKey.get(slot.key), count: slot.count });
     }
   }
-  const total = slots.length;
-  const outcomes = new Array(total);
-  let finished = 0;
+  // Same remake mechanics as the single-reading path: filter repeats of the
+  // previous quiz's questions, then one retry round for the shortfall.
+  const avoid = cleanAvoid(spec.avoid);
+  const filtering = avoid.length > 0;
+  const seen = [...avoid];
 
-  await runPool(total, job, async (index) => {
-    const { reading, slot, unit } = slots[index];
-    try {
-      const result = await generate({
-        docTitle: reading.name,
-        unitKey: `${reading.id}::${slot.key}`,
-        unitLabel: `${reading.name} — ${slot.label}`,
-        notes: (unit?.notes ?? []).map((note) => ({ text: note.text, note: note.note, kind: note.kind })),
-        count: slot.count,
+  let finished = 0;
+  let totalSlots = slots.length;
+  const questions = [];
+  const missed = [];
+  const keptCount = new Map();
+  const seqBySlot = new Map();
+  let model = null;
+
+  /** One pool pass over work items; returns repeat shortfalls for a retry round. */
+  async function pass(work) {
+    const outcomes = new Array(work.length);
+    await runPool(work.length, job, async (index) => {
+      const { reading, slot, unit, count } = work[index];
+      try {
+        const result = await generate({
+          docTitle: reading.name,
+          unitKey: `${reading.id}::${slot.key}`,
+          unitLabel: `${reading.name} — ${slot.label}`,
+          notes: (unit?.notes ?? []).map((note) => ({ text: note.text, note: note.note, kind: note.kind })),
+          count,
+          avoid: seen,
+        });
+        outcomes[index] = { reading, slot, unit, count, result };
+      } catch (err) {
+        outcomes[index] = { reading, slot, unit, count, error: err };
+      }
+      finished += 1;
+      const made = outcomes[index].result?.questions?.length ?? 0;
+      emit('folderquiz:progress', {
+        jobId: job.id,
+        done: finished,
+        total: totalSlots,
+        label: `${reading.name} — ${slot.label}`,
+        questions: made,
       });
-      outcomes[index] = { reading, slot, unit, result };
-    } catch (err) {
-      outcomes[index] = { reading, slot, unit, error: err };
-    }
-    finished += 1;
-    const made = outcomes[index].result?.questions?.length ?? 0;
-    emit('folderquiz:progress', {
-      jobId: job.id,
-      done: finished,
-      total,
-      label: `${reading.name} — ${slot.label}`,
-      questions: made,
     });
-  });
+
+    const shortfalls = [];
+    const slotKey = (reading, slot) => `${reading.id}::${slot.key}`;
+    for (const outcome of outcomes) {
+      if (!outcome) continue;
+      const { reading, slot, unit, count, error, result } = outcome;
+      const key = slotKey(reading, slot);
+      const label = `${reading.name} — ${slot.label}`;
+      if (error || !unit) {
+        missed.push({ readingId: reading.id, key: slot.key, label, reason: error?.message ?? 'notes not found' });
+        continue;
+      }
+      model = model ?? result.model;
+      let kept = 0;
+      for (const question of result.questions ?? []) {
+        const seq = seqBySlot.get(key) ?? 0;
+        seqBySlot.set(key, seq + 1);
+        const usable = {
+          id: `${reading.id}:${unit.key}:${seq}`,
+          unitKey: `${reading.id}::${unit.key}`,
+          unitLabel: `${reading.name} — ${unit.label}`,
+          readingId: reading.id,
+          readingName: reading.name,
+          prompt: question.prompt,
+          choices: question.choices,
+          answerIndex: question.answerIndex,
+          explanation: question.explanation,
+          sourceIds: unit.notes.map((note) => note.id),
+        };
+        if (filtering && isRepeat(usable.prompt, seen)) continue;
+        seen.push(usable.prompt);
+        kept += 1;
+        questions.push(usable);
+      }
+      keptCount.set(key, (keptCount.get(key) ?? 0) + kept);
+      if (kept < count) shortfalls.push({ reading, slot, unit, count: count - kept });
+    }
+    return shortfalls;
+  }
+
+  let shortfalls = await pass(slots);
   // Cancelled: the renderer already reset its UI; a partial quiz is scrapped.
   if (job.cancelled) return;
 
-  const questions = [];
-  const missed = [];
-  let model = null;
+  if (filtering && shortfalls.length > 0 && !job.cancelled) {
+    totalSlots += shortfalls.length;
+    await pass(shortfalls);
+  }
+  if (job.cancelled) return;
 
-  for (const outcome of outcomes) {
-    if (!outcome) continue;
-    const { reading, slot } = outcome;
-    if (outcome.error || !outcome.unit) {
+  for (const { reading, slot } of slots) {
+    const key = `${reading.id}::${slot.key}`;
+    if (
+      (keptCount.get(key) ?? 0) === 0 &&
+      !missed.some((entry) => entry.readingId === reading.id && entry.key === slot.key)
+    ) {
       missed.push({
         readingId: reading.id,
         key: slot.key,
         label: `${reading.name} — ${slot.label}`,
-        reason: outcome.error?.message ?? 'notes not found',
-      });
-      continue;
-    }
-    const { unit, result } = outcome;
-    model = model ?? result.model;
-    const usable = (result.questions ?? []).map((question, n) => ({
-      id: `${reading.id}:${unit.key}:${n}`,
-      unitKey: `${reading.id}::${unit.key}`,
-      unitLabel: `${reading.name} — ${unit.label}`,
-      readingId: reading.id,
-      readingName: reading.name,
-      prompt: question.prompt,
-      choices: question.choices,
-      answerIndex: question.answerIndex,
-      explanation: question.explanation,
-      sourceIds: unit.notes.map((note) => note.id),
-    }));
-    if (usable.length === 0) {
-      missed.push({
-        readingId: reading.id,
-        key: unit.key,
-        label: `${reading.name} — ${unit.label}`,
         reason: 'no usable questions',
       });
     }
-    questions.push(...usable);
   }
 
   if (questions.length === 0) {

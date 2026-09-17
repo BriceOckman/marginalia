@@ -25,6 +25,7 @@ import {
   recordAttempt,
   clearQuizProgress,
   saveQuiz,
+  replaceQuiz,
   removeQuiz,
 } from './store.js';
 import { mountPdf } from './viewer/pdf.js';
@@ -168,8 +169,10 @@ const app = {
   startFolderQuiz,
   stopFolderQuizJob,
   retakeFolderQuiz,
+  remakeFolderQuiz,
   removeFolderQuiz,
   openReadingQuiz,
+  remakeReadingQuiz,
   removeReadingQuiz,
   openFolderQuizCoverage,
   openReadingQuizCoverage,
@@ -1330,14 +1333,21 @@ async function onFolderQuizJobDone({ jobId, quiz, error }) {
     return;
   }
 
+  // A remake swaps the old quiz out of the folder's quiz file instead of
+  // prepending; anything else lands on top as before.
+  const replaceId = job.replacesQuizId ?? null;
+  const swapIn = (quizzes) =>
+    replaceId && quizzes.some((candidate) => candidate.id === replaceId)
+      ? quizzes.map((candidate) => (candidate.id === replaceId ? quiz : candidate))
+      : [quiz, ...quizzes];
   try {
     if (stillHere) {
-      const quizzes = [quiz, ...(view.quizzes ?? [])];
+      const quizzes = swapIn(view.quizzes ?? []);
       await window.api.folders.writeQuizzes(view.id, quizzes);
       view.quizzes = quizzes;
     } else {
       const current = await window.api.folders.readQuizzes(job.folderId);
-      await window.api.folders.writeQuizzes(job.folderId, [quiz, ...current]);
+      await window.api.folders.writeQuizzes(job.folderId, swapIn(current));
     }
   } catch (err) {
     toast(`The quiz for \u201c${job.folderName}\u201d was built but could not be saved: ${err.message}`, 'error', 8000);
@@ -1345,21 +1355,28 @@ async function onFolderQuizJobDone({ jobId, quiz, error }) {
     return;
   }
 
+  // The folder may be showing the quiz that was just replaced: drop back to
+  // setup rather than pointing at a quiz that no longer exists.
+  if (stillHere && replaceId && view.quizState?.quizId === replaceId) {
+    view.quizState = { mode: 'setup' };
+  }
+
   // Finished quizzes never auto-open; the toast points at the new card and
   // the user starts it when ready.
+  const builtWord = job.remake ? 'remade' : 'built';
   const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
   if (uncovered.length > 0) {
     toast(
-      `Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions, ` +
+      `Quiz for \u201c${job.folderName}\u201d ${builtWord} \u2014 ${quiz.questions.length} questions, ` +
         `but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
         uncovered.map((slot) => slot.label).join(', '),
       'error',
       8000
     );
   } else if (stillHere && view.tab === 'quiz') {
-    toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
+    toast(`Quiz ${job.remake ? 'remade' : 'ready'}: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
   } else {
-    toast(`Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions.`);
+    toast(`Quiz for \u201c${job.folderName}\u201d ${builtWord} \u2014 ${quiz.questions.length} questions.`);
   }
   render();
 }
@@ -1475,6 +1492,99 @@ async function removeReadingQuiz(readingId, quizId) {
     view.readingQuizzes = (view.readingQuizzes ?? []).filter((entry) => entry.quiz.id !== quizId);
     render();
   }
+}
+
+/**
+ * Remake a folder quiz: same per-reading, per-unit coverage as the old quiz,
+ * rebuilt against the readings' current notes, with the old questions as
+ * the avoid list. The finished quiz swaps the old one out of the folder's
+ * quiz file.
+ */
+async function remakeFolderQuiz(quizId) {
+  if (!requireKey()) return;
+  const view = app.folderView;
+  if (!view?.aggregate) return;
+  const quiz = (view.quizzes ?? []).find((item) => item.id === quizId);
+  if (!quiz) return;
+  const readings = folderQuizReadings();
+  const byId = new Map(readings.map((reading) => [reading.id, reading]));
+  const specReadings = [];
+  for (const entry of quiz.coverage ?? []) {
+    const source = byId.get(entry.key);
+    if (!source) continue;
+    const unitByKey = new Map(source.units.map((unit) => [unit.key, unit]));
+    const units = [];
+    const allocation = [];
+    for (const slot of entry.units ?? []) {
+      const unit = unitByKey.get(slot.key);
+      if (!unit || unit.notes.length === 0) continue;
+      units.push({
+        key: slot.key,
+        label: slot.label,
+        notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
+      });
+      allocation.push({ key: slot.key, label: slot.label, count: slot.planned });
+    }
+    if (allocation.length === 0) continue;
+    specReadings.push({ id: entry.key, name: entry.label, units, allocation });
+  }
+  if (specReadings.length === 0) {
+    toast('There are no notes left to rebuild this quiz from.', 'error', 5000);
+    return;
+  }
+  const perReading = (reading) => reading.allocation.reduce((sum, slot) => sum + slot.count, 0);
+  const spec = {
+    folderId: view.id,
+    folderName: view.aggregate.folder.name,
+    readings: specReadings,
+    requested: quiz.requested ?? specReadings.reduce((sum, reading) => sum + perReading(reading), 0),
+    planned: specReadings.reduce((sum, reading) => sum + perReading(reading), 0),
+    fullCoverage: quiz.fullCoverage,
+    avoid: (quiz.questions ?? []).map((question) => question.prompt),
+    replacesQuizId: quiz.id,
+  };
+  let jobId;
+  try {
+    jobId = await window.api.folderQuiz.start(spec);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+    return;
+  }
+  app.folderQuizJobs.set(jobId, {
+    folderId: spec.folderId,
+    folderName: spec.folderName,
+    remake: true,
+    replacesQuizId: quiz.id,
+    planned: spec.planned,
+    questionsDone: 0,
+  });
+  render();
+}
+
+/**
+ * Remake one of a folder reading's quizzes from the folder's Quiz tab. The
+ * reading itself may be closed; the build is a normal reading-quiz job, and
+ * the finished quiz swaps the old one out of that reading's sidecar.
+ */
+async function remakeReadingQuiz(readingId, quizId) {
+  if (!requireKey()) return;
+  const view = app.folderView;
+  const entry = (view?.readingQuizzes ?? []).find((item) => item.readingId === readingId && item.quiz.id === quizId);
+  if (!entry) return;
+  const reading = (view.aggregate?.readings ?? []).find((candidate) => candidate.id === readingId);
+  if (!reading) return;
+  const spec = remakeQuizJobSpec({
+    libraryId: readingId,
+    docTitle: reading.name,
+    units: unitsFromAnnotations(reading.annotations ?? []),
+    quiz: entry.quiz,
+  });
+  if (!spec) {
+    toast('There are no notes left to rebuild this quiz from.', 'error', 5000);
+    return;
+  }
+  const jobId = await startQuizJobFromSpec(spec, { remakeOf: quizId });
+  if (jobId) render();
 }
 
 /** The folder quiz reuses the document quiz's taking/review screens. */
@@ -2778,13 +2888,24 @@ async function onQuizJobDone({ jobId, quiz, error }) {
   // Saving stays with the renderer: the open document's sidecar lives in
   // memory here, so it is saved the normal way; a closed reading's sidecar
   // is read, appended to, and written back through the main process.
+  // A remake swaps the old quiz out instead of appending.
+  const replaceId = job.replacesQuizId ?? null;
   try {
     if (state.doc?.libraryId === job.libraryId) {
-      saveQuiz(quiz);
+      if (replaceId) {
+        if (!replaceQuiz(replaceId, quiz)) saveQuiz(quiz);
+      } else {
+        saveQuiz(quiz);
+      }
     } else {
       await chainSidecarWrite(job.libraryId, async () => {
         const sidecar = await window.api.readSidecar(job.libraryId);
-        sidecar.quizzes = [...(sidecar.quizzes ?? []), quiz];
+        sidecar.quizzes ??= [];
+        if (replaceId && sidecar.quizzes.some((candidate) => candidate.id === replaceId)) {
+          sidecar.quizzes = sidecar.quizzes.map((candidate) => (candidate.id === replaceId ? quiz : candidate));
+        } else {
+          sidecar.quizzes = [...sidecar.quizzes, quiz];
+        }
         await window.api.writeSidecar(job.libraryId, sidecar);
       });
     }
@@ -2794,23 +2915,31 @@ async function onQuizJobDone({ jobId, quiz, error }) {
     return;
   }
 
+  // The open reading may be showing the quiz that was just replaced (taking
+  // it or looking at its results): drop back to setup rather than pointing
+  // at a quiz that no longer exists.
+  if (replaceId && app.quizView?.quizId === replaceId) {
+    app.quizView = quizViewWith({ mode: 'setup', requested: app.quizView.requested, answers: {} }, app.quizView);
+  }
+
   // A new reading quiz may belong to a folder that is open right now; drop
   // the folder's cached reading-quiz list so the Quiz tab picks it up.
   if (app.folderView?.readingQuizzes) app.folderView.readingQuizzes = null;
 
   // Finished quizzes never auto-open; the toast points at the new card and
   // the user starts it when ready.
+  const builtWord = job.remake ? 'remade' : 'built';
   const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
   if (uncovered.length > 0) {
     toast(
-      `Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions, ` +
+      `Quiz for \u201c${job.docTitle}\u201d ${builtWord} \u2014 ${quiz.questions.length} questions, ` +
         `but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
         uncovered.map((slot) => slot.label).join(', '),
       'error',
       8000
     );
   } else {
-    toast(`Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions.`);
+    toast(`Quiz for \u201c${job.docTitle}\u201d ${builtWord} \u2014 ${quiz.questions.length} questions.`);
   }
   render();
 }
@@ -2873,6 +3002,81 @@ async function stopQuizJob(jobId) {
   render();
   toast('Quiz building stopped.');
 }
+
+/**
+ * A remake reuses the old quiz's own coverage — same units, same per-unit
+ * question counts — against the reading's current notes, and hands the job
+ * the old quiz's questions to steer clear of, so the new quiz is mostly
+ * fresh material. `replacesQuizId` tells the completion handler to swap the
+ * old quiz out instead of appending.
+ */
+function remakeQuizJobSpec({ libraryId, docTitle, units, quiz }) {
+  const byKey = new Map(units.map((unit) => [unit.key, unit]));
+  const allocation = [];
+  const included = [];
+  for (const slot of quiz.coverage ?? []) {
+    const unit = byKey.get(slot.key);
+    if (!unit || unit.notes.length === 0) continue;
+    allocation.push({ key: slot.key, label: slot.label, count: slot.planned });
+    included.push(unit);
+  }
+  if (allocation.length === 0) return null;
+  return {
+    libraryId,
+    docTitle,
+    units: included.map((unit) => ({
+      key: unit.key,
+      label: unit.label,
+      notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
+    })),
+    allocation,
+    requested: quiz.requested ?? allocation.reduce((sum, slot) => sum + slot.count, 0),
+    planned: allocation.reduce((sum, slot) => sum + slot.count, 0),
+    fullCoverage: quiz.fullCoverage,
+    avoid: (quiz.questions ?? []).map((question) => question.prompt),
+    replacesQuizId: quiz.id,
+  };
+}
+
+async function startQuizJobFromSpec(spec, { remakeOf }) {
+  let jobId;
+  try {
+    jobId = await window.api.quiz.start(spec);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+    return null;
+  }
+  quizJobs.set(jobId, {
+    libraryId: spec.libraryId,
+    docTitle: spec.docTitle,
+    remake: Boolean(remakeOf),
+    replacesQuizId: remakeOf ?? null,
+    planned: spec.planned,
+    questionsDone: 0,
+  });
+  return jobId;
+}
+
+/** Remake a quiz from the open reading's Quiz tab: same materials, fresh questions. */
+async function startQuizRemake(quizId) {
+  if (!requireKey()) return;
+  const quiz = getQuiz(quizId);
+  if (!quiz) return;
+  const preview = quizPreview();
+  const spec = remakeQuizJobSpec({
+    libraryId: state.doc.libraryId,
+    docTitle: state.doc.name,
+    units: preview?.units ?? [],
+    quiz,
+  });
+  if (!spec) {
+    toast('There are no notes left to rebuild this quiz from.', 'error', 5000);
+    return;
+  }
+  const jobId = await startQuizJobFromSpec(spec, { remakeOf: quiz.id });
+  if (jobId) render();
+}
+app.remakeQuiz = startQuizRemake;
 
 function finishQuiz() {
   const quiz = getQuiz(app.quizView.quizId);

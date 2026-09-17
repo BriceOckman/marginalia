@@ -256,6 +256,20 @@ export function removeQuiz(id) {
   emit('quizzes');
 }
 
+/**
+ * Swap a quiz for its remake in place, so the new card lands where the old
+ * one was. Returns the quiz, or null when the old id is gone.
+ */
+export function replaceQuiz(id, quiz) {
+  if (!state.sidecar?.quizzes) return null;
+  const index = state.sidecar.quizzes.findIndex((candidate) => candidate.id === id);
+  if (index === -1) return null;
+  state.sidecar.quizzes[index] = quiz;
+  persist();
+  emit('quizzes');
+  return quiz;
+}
+
 /* ---------------- auto-study ledger ---------------- */
 
 /** Studied means it completed. A recorded failure stays retryable. */
