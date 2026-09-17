@@ -353,6 +353,19 @@ was the problem, and the retry is only kept if it is better on every count than 
 The phrase list, the substance check and the length check are plain functions in
 `electron/lib/cardtext.js`, so they are unit-tested instead of hoped for.
 
+#### Labelling a highlight
+
+A highlight carries a label the same way a card does: the **+ label** chip in its row on the
+Highlights tab opens the same picker, and what you type sits in the margin list beside whatever
+auto-study put there. Anything you like — *exam*, *quote*, *ask in class* — and a word you have
+used once in this reading is offered back as a single click from then on.
+
+Auto-study's own words are left exactly alone. A vocabulary highlight keeps its **vocab** chip and
+the kind it was found as, and your label sits next to them rather than replacing either; clearing
+your label leaves the highlight as auto-study made it. A highlight and the card it produced are
+labelled **independently** — they are about the same term, but you may well want to sort your
+reading by one thing and your deck by another.
+
 #### Labelling a card
 
 Auto-study tags every card it writes with what the term is — *person*, *event*, *document*,

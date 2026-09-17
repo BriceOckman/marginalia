@@ -10,7 +10,15 @@ import {
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
-import { labelOf, isKnownLabel, withLabel } from '../cardlabel.js';
+import {
+  labelOf,
+  isKnownLabel,
+  withLabel,
+  KNOWN_LABELS,
+  highlightLabelOf,
+  withHighlightLabel,
+  suggestLabels,
+} from '../cardlabel.js';
 import { openLabelMenu } from './labelmenu.js';
 
 const COLOR_VAR = {
@@ -222,6 +230,7 @@ function noteCard(annotation, app) {
   for (const tag of annotation.tags ?? []) {
     if (tag === 'vocab') meta.append(el('span', { class: `tag ${tag}`, text: tag }));
   }
+  meta.append(highlightLabelPicker(annotation, app));
   if (annotation.pageLabel) meta.append(el('span', { text: annotation.pageLabel }));
   meta.append(el('span', { text: relativeTime(annotation.createdAt) }));
   if (status === 'missing') {
@@ -528,8 +537,39 @@ function labelPicker(card, app) {
   });
   chip.addEventListener('click', (event) => {
     event.stopPropagation();
-    openLabelMenu(chip, card, (next) => {
+    openLabelMenu(chip, { current: label, quick: KNOWN_LABELS }, (next) => {
       updateFlashcard(card.id, { tags: withLabel(card.tags, next) });
+      app.render();
+    });
+  });
+  return chip;
+}
+
+/**
+ * The same chip on a highlight. Auto-study's own words are left alone — a
+ * vocabulary highlight keeps its "vocab" chip and its kind — and this is the
+ * reader's own label beside them, for whatever they sort their reading by:
+ * "exam", "quote", "ask in class". Independent of the card the highlight may
+ * have made: relabelling one does not touch the other.
+ */
+function highlightLabelPicker(annotation, app) {
+  const label = highlightLabelOf(annotation);
+  const chip = el('button', {
+    class: label ? 'card-kind card-kind-btn is-own' : 'card-kind card-kind-btn is-unset',
+    type: 'button',
+    text: label ?? '+ label',
+    title: label ? `Labelled “${label}” — click to change it` : 'Label this highlight',
+  });
+  chip.addEventListener('click', (event) => {
+    event.stopPropagation();
+    // The words already used in this reading, so one that has been typed once
+    // is one click from then on.
+    const used = suggestLabels([
+      ...(state.sidecar?.annotations ?? []),
+      ...(state.sidecar?.flashcards ?? []),
+    ]);
+    openLabelMenu(chip, { current: label, quick: used, placeholder: 'e.g. exam, quote…' }, (next) => {
+      updateAnnotation(annotation.id, { tags: withHighlightLabel(annotation.tags, next) });
       app.render();
     });
   });

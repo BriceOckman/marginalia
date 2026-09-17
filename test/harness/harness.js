@@ -1433,7 +1433,64 @@ async function runNoteEditor(viewer) {
   check('cancelling does not bring the draft back', !host.querySelector('.note-editor'));
   check('and leaves the saved note alone', store.getAnnotation('hl_note')?.note === 'the kindling is slow work');
 
+  // Labelling the highlight itself, the same way a card is labelled.
+  await runHighlightLabels(host, app);
+
   host.remove();
+}
+
+/**
+ * A highlight carries the reader's own word beside auto-study's: "vocab"
+ * stays, the kind stays, and "exam" or "ask in class" sits next to them.
+ */
+async function runHighlightLabels(host, app) {
+  const { highlightLabelOf } = await import('../../src/cardlabel.js');
+  const { isLabelMenuOpen } = await import('../../src/ui/labelmenu.js');
+  const store = await import('../../src/store.js');
+
+  // Make it an auto-study vocabulary highlight, so the chips can be told apart.
+  const annotation = state.sidecar.annotations[0];
+  annotation.tags = ['vocab', 'person', 'auto'];
+  app.render();
+
+  const chip = () => host.querySelector('.anno .card-kind-btn');
+  check('the auto-study chip is still there', Boolean(host.querySelector('.anno .tag.vocab')));
+  check('and the highlight offers a label of its own', chip()?.textContent === '+ label', {
+    chip: chip()?.textContent,
+  });
+
+  chip().click();
+  check('clicking it opens the picker', isLabelMenuOpen());
+  check(
+    'with no quick picks until a word has been used in this reading',
+    !document.querySelector('.label-menu-kinds')
+  );
+
+  const input = document.querySelector('.label-menu-input');
+  input.value = 'Exam';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+  const saved = store.getAnnotation(annotation.id);
+  check('the label is stored on the highlight', highlightLabelOf(saved) === 'exam', { tags: saved.tags });
+  check(
+    'and auto-study’s own words are left alone',
+    saved.tags.includes('vocab') && saved.tags.includes('person') && saved.tags.includes('auto'),
+    { tags: saved.tags }
+  );
+  check('the chip shows it', chip()?.textContent === 'exam', { chip: chip()?.textContent });
+  check('the vocab chip is still beside it', Boolean(host.querySelector('.anno .tag.vocab')));
+
+  // A word already used is one click from then on.
+  chip().click();
+  const quick = [...document.querySelectorAll('.label-menu-kinds .card-kind')].map((node) => node.textContent);
+  check('a word used once is offered back as a quick pick', quick.includes('exam'), { quick });
+  document.querySelector('.label-menu-clear').click();
+  check(
+    'removing it leaves the highlight as auto-study made it',
+    store.getAnnotation(annotation.id).tags.join(',') === 'vocab,person,auto',
+    { tags: store.getAnnotation(annotation.id).tags }
+  );
+  check('and the chip goes back to offering', chip()?.textContent === '+ label');
 }
 
 /**

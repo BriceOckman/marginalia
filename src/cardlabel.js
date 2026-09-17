@@ -20,6 +20,14 @@ export const KNOWN_LABELS = ['person', 'event', 'document', 'term'];
 /** Tags that say how a card was made, not what it is about. */
 const SYSTEM_TAGS = new Set(['auto', 'vocab', 'fact', 'merged', 'card', 'quote']);
 
+/**
+ * On a highlight, auto-study's own words are left alone entirely — both the
+ * ones that say where it came from and the kind it found ("vocab", "person").
+ * A highlight's label is therefore only ever a word the reader chose, shown
+ * beside the "vocab" chip rather than instead of it.
+ */
+const HIGHLIGHT_KEPT = new Set([...SYSTEM_TAGS, ...KNOWN_LABELS]);
+
 /** A chip has to stay a chip: long enough for "amendment", short of an essay. */
 export const MAX_LABEL_LENGTH = 24;
 
@@ -72,4 +80,51 @@ export function withLabel(tags, label) {
     return SYSTEM_TAGS.has(tag.toLowerCase());
   });
   return next ? [...kept, next] : kept;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* The same idea on a highlight                                        */
+/* ------------------------------------------------------------------ */
+
+/** The reader's own label on a highlight, or null. */
+export function highlightLabelOf(annotation) {
+  const tags = Array.isArray(annotation?.tags) ? annotation.tags : [];
+  const own = tags.find(
+    (tag) => typeof tag === 'string' && tag.trim() && !HIGHLIGHT_KEPT.has(tag.toLowerCase())
+  );
+  return own ? normalizeLabel(own) || null : null;
+}
+
+/**
+ * A highlight's tags with the reader's label set, or removed when empty.
+ * Everything auto-study wrote survives, so labelling a vocabulary highlight
+ * "exam" leaves it a vocabulary highlight of a person.
+ */
+export function withHighlightLabel(tags, label) {
+  const existing = Array.isArray(tags) ? tags : [];
+  const next = normalizeLabel(label);
+  const kept = existing.filter(
+    (tag) => typeof tag === 'string' && tag.trim() && HIGHLIGHT_KEPT.has(tag.toLowerCase())
+  );
+  return next ? [...kept, next] : kept;
+}
+
+/**
+ * Labels already in use in this reading, most used first — offered as one
+ * click each in the picker, so a word typed once is never typed twice.
+ *
+ * @param items  annotations and/or cards
+ */
+export function suggestLabels(items = [], limit = 6) {
+  const counts = new Map();
+  for (const item of items) {
+    const label = highlightLabelOf(item) ?? labelOf(item);
+    if (!label || KNOWN_LABELS.includes(label)) continue;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([label]) => label);
 }

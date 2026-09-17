@@ -7,7 +7,7 @@
  * than the thing it is for. One is ever open, like the highlight menu.
  */
 import { el } from '../util.js';
-import { KNOWN_LABELS, MAX_LABEL_LENGTH, labelOf, normalizeLabel } from '../cardlabel.js';
+import { KNOWN_LABELS, MAX_LABEL_LENGTH, isKnownLabel, normalizeLabel } from '../cardlabel.js';
 
 let menu = null;
 
@@ -31,38 +31,44 @@ export function isLabelMenuOpen() {
 }
 
 /**
- * @param anchor   the chip that was clicked; the popover opens under it
- * @param card     the card being labelled
- * @param onPick   (label) => void — '' clears the label
+ * @param anchor         the chip that was clicked; the popover opens under it
+ * @param opts.current   the label in force, or null
+ * @param opts.quick     labels offered as one click each. On a card these are
+ *                       auto-study's four; on a highlight they are the words
+ *                       already used in this reading, so a label typed once is
+ *                       never typed twice. Empty hides the row.
+ * @param opts.placeholder
+ * @param onPick         (label) => void — '' clears the label
  */
-export function openLabelMenu(anchor, card, onPick) {
+export function openLabelMenu(anchor, { current = null, quick = KNOWN_LABELS, placeholder = 'or your own…' }, onPick) {
   closeLabelMenu();
 
-  const current = labelOf(card);
   const choose = (value) => {
     closeLabelMenu();
     onPick?.(normalizeLabel(value));
   };
 
-  const quick = el(
-    'div',
-    { class: 'label-menu-kinds' },
-    KNOWN_LABELS.map((label) =>
-      el('button', {
-        class: `card-kind is-${label}${label === current ? ' is-current' : ''}`,
-        type: 'button',
-        text: label,
-        onclick: () => choose(label === current ? '' : label),
-      })
-    )
-  );
+  const picks = quick.length
+    ? el(
+        'div',
+        { class: 'label-menu-kinds' },
+        quick.map((label) =>
+          el('button', {
+            class: `card-kind ${isKnownLabel(label) ? `is-${label}` : 'is-own'}${label === current ? ' is-current' : ''}`,
+            type: 'button',
+            text: label,
+            onclick: () => choose(label === current ? '' : label),
+          })
+        )
+      )
+    : null;
 
   const input = el('input', {
     class: 'label-menu-input',
     type: 'text',
-    placeholder: 'or your own…',
+    placeholder,
     maxlength: String(MAX_LABEL_LENGTH),
-    value: current && !KNOWN_LABELS.includes(current) ? current : '',
+    value: current && !quick.includes(current) ? current : '',
   });
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
@@ -73,8 +79,8 @@ export function openLabelMenu(anchor, card, onPick) {
 
   menu = el(
     'div',
-    { class: 'label-menu', role: 'dialog', 'aria-label': 'Label this card' },
-    quick,
+    { class: 'label-menu', role: 'dialog', 'aria-label': 'Set a label' },
+    picks,
     el(
       'div',
       { class: 'label-menu-own' },
