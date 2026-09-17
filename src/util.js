@@ -138,6 +138,11 @@ export function debounce(fn, ms) {
     clearTimeout(timer);
     fn(...args);
   };
+  /** Drop a pending call: the change it would have written is being undone. */
+  wrapped.cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+  };
   return wrapped;
 }
 

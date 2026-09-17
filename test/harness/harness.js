@@ -1336,13 +1336,11 @@ async function runPaneResize() {
 }
 
 /**
- * A note being typed on a highlight must survive the panel redrawing.
- *
- * Making a highlight and pressing Note opens this editor, and the store emits
- * twice on the way — once for the new annotation, once for the debounced
- * 'saved' after it is written — so a panel that rebuilds on every emit took
- * the box away a fraction of a second after it appeared, with whatever had
- * been typed into it.
+ * A note is written by clicking the highlight and typing: no button to press,
+ * no Save. It must also survive the panel redrawing — making a highlight emits
+ * twice, once for the annotation and once for the debounced "saved" after it
+ * is written, so a panel that rebuilds on every emit used to take the box away
+ * a fraction of a second after it appeared.
  */
 async function runNoteEditor(viewer) {
   const { renderHighlights } = await import('../../src/ui/panels.js');
@@ -1360,7 +1358,7 @@ async function runNoteEditor(viewer) {
         scope,
         color: 'yellow',
         note: '',
-        tags: [],
+        tags: ['key point'],
         pageLabel: 'The document',
         createdAt: new Date().toISOString(),
         selector: selectorForPhrase(index, phrase).selector,
@@ -1395,9 +1393,18 @@ async function runNoteEditor(viewer) {
   };
   app.render();
 
-  // This is what the toolbar's Note button does once the highlight exists.
-  host.querySelector('.anno.is-active .link-btn').click();
-  check('pressing Note opens the note box', Boolean(host.querySelector('.note-editor')));
+  // Nothing to press: the card says where to write, and clicking it writes.
+  check('a highlight with no note offers somewhere to write one', host.querySelector('.anno-note.is-empty')?.textContent === 'Add a note…', {
+    note: host.querySelector('.anno-note')?.textContent,
+  });
+  check('the note button is gone from the actions', ![...host.querySelectorAll('.link-btn')].some((node) => /note/i.test(node.textContent)), {
+    actions: [...host.querySelectorAll('.link-btn')].map((node) => node.textContent),
+  });
+
+  host.querySelector('.anno-note').click();
+  check('clicking the note opens the box', Boolean(host.querySelector('.note-editor textarea')));
+  check('with the caret in it, ready to type', document.activeElement === host.querySelector('.note-editor textarea'));
+  check('and no buttons to press', host.querySelectorAll('.note-editor .btn').length === 0);
 
   const textarea = host.querySelector('.note-editor textarea');
   textarea.value = 'the kindling is slow work';
@@ -1406,7 +1413,7 @@ async function runNoteEditor(viewer) {
   // The emits that follow creating a highlight, in the order they arrive.
   app.render();
   check('the note box survives the panel redrawing', Boolean(host.querySelector('.note-editor')), {
-    html: host.querySelector('.anno')?.className,
+    card: host.querySelector('.anno')?.className,
   });
   check(
     'and keeps what had been typed into it',
@@ -1415,25 +1422,37 @@ async function runNoteEditor(viewer) {
   );
   check('the caret is still in the box', document.activeElement === host.querySelector('.note-editor textarea'));
 
-  // Saving writes the note, closes the box, and the redraw after it stays closed.
-  host.querySelector('.note-editor .btn-primary').click();
-  check('saving stores the note', store.getAnnotation('hl_note')?.note === 'the kindling is slow work', {
+  // Typing is what saves it; clicking away puts the box away.
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  check('typing writes the note, with no Save to press', store.getAnnotation('hl_note')?.note === 'the kindling is slow work', {
     note: store.getAnnotation('hl_note')?.note,
   });
-  check('and closes the box', !host.querySelector('.note-editor'));
+
+  host.querySelector('.note-editor textarea').dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+  check('clicking away closes the box', !host.querySelector('.note-editor'));
+  check('and the note is shown on the card', host.querySelector('.anno-note')?.textContent === 'the kindling is slow work', {
+    note: host.querySelector('.anno-note')?.textContent,
+  });
   app.render();
   check('which stays closed on the next redraw', !host.querySelector('.note-editor'));
 
-  // Cancel throws the draft away for good, redraw or no redraw.
-  host.querySelector('.anno.is-active .link-btn').click();
-  host.querySelector('.note-editor textarea').value = 'a second thought';
-  host.querySelector('.note-editor textarea').dispatchEvent(new Event('input', { bubbles: true }));
-  host.querySelector('.note-editor .btn:not(.btn-primary)').click();
-  app.render();
-  check('cancelling does not bring the draft back', !host.querySelector('.note-editor'));
-  check('and leaves the saved note alone', store.getAnnotation('hl_note')?.note === 'the kindling is slow work');
+  // Clicking the passage writes the note too — the passage itself is never
+  // editable, since the anchor matches on it.
+  host.querySelector('.anno-quote').click();
+  check('clicking the passage also starts the note', Boolean(host.querySelector('.note-editor textarea')));
+  check('the passage is not itself editable', !host.querySelector('.anno-quote[contenteditable]'));
 
-  // Labelling the highlight itself, the same way a card is labelled.
+  // Escape puts back what was there before this edit.
+  const second = host.querySelector('.note-editor textarea');
+  second.value = 'a change I did not mean';
+  second.dispatchEvent(new Event('input', { bubbles: true }));
+  second.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  check('escape puts back what was there before', store.getAnnotation('hl_note')?.note === 'the kindling is slow work', {
+    note: store.getAnnotation('hl_note')?.note,
+  });
+
+  // Labelling the highlight itself.
   await runHighlightTypes(host, app);
 
   host.remove();

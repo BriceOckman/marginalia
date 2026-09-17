@@ -1593,7 +1593,7 @@ dom.toolbar?.addEventListener('click', async (event) => {
       state.tab = 'highlights';
       render();
       setTimeout(() => {
-        document.querySelector('.anno.is-active .link-btn')?.click();
+        document.querySelector('.anno.is-active .anno-note')?.click();
       }, 60);
     }
   } else if (action === 'card') {
@@ -1654,7 +1654,7 @@ function onHighlightClick(id, at) {
     onNote: async () => {
       await focusAnnotation(id);
       if (!annotation.note?.trim()) {
-        setTimeout(() => document.querySelector('.anno.is-active .link-btn')?.click(), 60);
+        setTimeout(() => document.querySelector('.anno.is-active .anno-note')?.click(), 60);
       }
     },
     onDelete: () => {
