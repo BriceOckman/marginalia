@@ -10,6 +10,8 @@ import {
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
+import { labelOf, isKnownLabel, withLabel } from '../cardlabel.js';
+import { openLabelMenu } from './labelmenu.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -449,12 +451,39 @@ function editableFace(card, field, placeholder, tokens = []) {
   return node;
 }
 
-const CARD_KINDS = new Set(['person', 'event', 'document', 'term']);
-
-/** A small label for what kind of card this is, read from its tags. */
+/**
+ * A small label for what kind of card this is: one of auto-study's four, or a
+ * word the reader chose. Read-only — the folder's deck uses this one.
+ */
 export function kindChip(card) {
-  const kind = (card.tags ?? []).find((tag) => CARD_KINDS.has(tag));
-  return kind ? el('span', { class: `card-kind is-${kind}`, text: kind }) : null;
+  const label = labelOf(card);
+  if (!label) return null;
+  return el('span', { class: `card-kind ${isKnownLabel(label) ? `is-${label}` : 'is-own'}`, text: label });
+}
+
+/**
+ * The same chip on a card in the reader, where it is a button: clicking it
+ * opens the picker. An unlabelled card shows a faint "+ label" instead, so
+ * the labelled ones read exactly as they did before.
+ */
+function labelPicker(card, app) {
+  const label = labelOf(card);
+  const chip = el('button', {
+    class: label
+      ? `card-kind card-kind-btn ${isKnownLabel(label) ? `is-${label}` : 'is-own'}`
+      : 'card-kind card-kind-btn is-unset',
+    type: 'button',
+    text: label ?? '+ label',
+    title: label ? `Labelled “${label}” — click to change it` : 'Say what kind of thing this card is about',
+  });
+  chip.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openLabelMenu(chip, card, (next) => {
+      updateFlashcard(card.id, { tags: withLabel(card.tags, next) });
+      app.render();
+    });
+  });
+  return chip;
 }
 
 function cardItem(card, app, tokens = []) {
@@ -492,7 +521,7 @@ function cardItem(card, app, tokens = []) {
         })
       : null,
     el('div', { style: 'flex:1' }),
-    kindChip(card),
+    labelPicker(card, app),
     card.source ? el('span', { style: 'font-size:11px;color:var(--text-faint);', text: card.source }) : null,
     el('button', {
       class: 'link-btn danger',

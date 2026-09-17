@@ -20,6 +20,7 @@
  * The planning half of this file is pure and unit-tested.
  */
 import { normalizeFront } from './textkey.js';
+import { labelOf } from './cardlabel.js';
 
 // Re-exported: the folder deck and the page-level duplicate check must agree
 // on what "the same card" means.
@@ -70,6 +71,19 @@ export function needsModelMerge(group) {
   return !backs.every((back) => longest.includes(back));
 }
 
+/**
+ * The label for a merged card: the first one its sources carry. Cards that
+ * merge are about the same thing, so they rarely disagree; when they do, the
+ * earliest reading's word wins rather than the card losing its label entirely.
+ */
+export function labelForGroup(cards = []) {
+  for (const card of cards) {
+    const label = labelOf(card);
+    if (label) return label;
+  }
+  return null;
+}
+
 /** Merge a group without a model call: shortest front, fullest back. */
 export function mergeLocally(group) {
   const fronts = [...group.cards].sort((a, b) => a.front.length - b.front.length);
@@ -77,6 +91,7 @@ export function mergeLocally(group) {
   return {
     front: fronts[0].front,
     back: backs[0].back ?? '',
+    label: labelForGroup(group.cards),
     mergedFrom: group.cards.map((card) => ({
       id: card.id,
       readingId: card.readingId,
@@ -154,6 +169,7 @@ export function assembleDeck({ merged, singles }) {
     ...singles.map((card) => ({
       front: card.front,
       back: card.back ?? '',
+      label: labelOf(card),
       mergedFrom: [
         { id: card.id, readingId: card.readingId, readingName: card.readingName, front: card.front },
       ],
@@ -226,6 +242,7 @@ export async function consolidate({
       merged.push({
         front: result.front,
         back: result.back,
+        label: labelForGroup(group.cards),
         mergedFrom: group.cards.map((card) => ({
           id: card.id,
           readingId: card.readingId,

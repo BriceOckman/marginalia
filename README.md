@@ -353,6 +353,24 @@ was the problem, and the retry is only kept if it is better on every count than 
 The phrase list, the substance check and the length check are plain functions in
 `electron/lib/cardtext.js`, so they are unit-tested instead of hoped for.
 
+#### Labelling a card
+
+Auto-study tags every card it writes with what the term is — *person*, *event*, *document*,
+*term* — and that word shows as a small chip on the card. A card you made yourself can carry one
+too: the chip is a **button**, and an unlabelled card shows a faint **+ label** in its place.
+Clicking it opens a small picker with those four and a box for a word of your own — *case law*,
+*formula*, *statute*. Any card can be relabelled or cleared, including one auto-study wrote.
+
+The label is stored as a **tag**, which is why it needs nothing new to be useful: the card search
+already searches tags, so typing `statute` finds every card you labelled that way, and the Anki
+export already carries tags, so the label travels with the card into Anki (spaces become
+underscores there, as Anki requires). A folder's consolidated deck shows it too, and when two
+cards merge the merged card keeps the label its sources carried.
+
+Tags that say *where a card came from* — `vocab`, `auto` — are not labels: they are never shown
+as a chip and never overwritten, so relabelling an auto-study card changes the label and nothing
+else. The rules are pure functions in `src/cardlabel.js` and unit-tested.
+
 The list runs **newest first**, so a card you just made — by hand, from a highlight, or by
 auto-study — is at the top where you are already looking, rather than at the end of a deck of
 ninety. That is a view, not a reordering: the sidecar keeps its chronological order, so the Anki

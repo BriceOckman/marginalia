@@ -1261,6 +1261,83 @@ async function runScan() {
   result.rendered = true;
 }
 
+/**
+ * Labelling a card by hand: the chip in a card's action row is a button, the
+ * picker offers auto-study's four and a box for a word of the reader's own,
+ * and what it writes is a tag — searchable, exportable, and side by side with
+ * the tags that say where the card came from.
+ */
+async function runCardLabels(host, app) {
+  const { labelOf } = await import('../../src/cardlabel.js');
+  const { isLabelMenuOpen } = await import('../../src/ui/labelmenu.js');
+
+  const chipOf = (id) => host.querySelector(`.card-item[data-id="${id}"] .card-kind-btn`);
+  const cardOf = (id) => state.sidecar.flashcards.find((card) => card.id === id);
+
+  check('an unlabelled card offers to be labelled', chipOf('a')?.textContent === '+ label', {
+    chip: chipOf('a')?.textContent,
+  });
+
+  chipOf('a').click();
+  check('clicking the chip opens the picker', isLabelMenuOpen());
+  const quick = [...document.querySelectorAll('.label-menu-kinds .card-kind')].map((node) => node.textContent);
+  check('the picker offers auto-study’s four', quick.join(',') === 'person,event,document,term', { quick });
+
+  [...document.querySelectorAll('.label-menu-kinds .card-kind')].find((node) => node.textContent === 'person').click();
+  check('picking one labels the card', labelOf(cardOf('a')) === 'person', { tags: cardOf('a').tags });
+  check('and closes the picker', !isLabelMenuOpen());
+  check('the chip now shows the label', chipOf('a')?.textContent === 'person', { chip: chipOf('a')?.textContent });
+
+  // A word of the reader's own.
+  chipOf('b').click();
+  const input = document.querySelector('.label-menu-input');
+  input.value = 'Case Law';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  check('a label of your own is stored, folded to lower case', labelOf(cardOf('b')) === 'case law', {
+    tags: cardOf('b').tags,
+  });
+  check('a card search finds a card by its label', filterCardsFor(host, app, 'case law') === 1, {
+    shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
+  });
+
+  // Relabelling replaces rather than stacks, and clearing leaves the card's
+  // own tags alone.
+  state.sidecar.flashcards.find((card) => card.id === 'c').tags = ['vocab', 'term', 'auto'];
+  app.render();
+  chipOf('c').click();
+  [...document.querySelectorAll('.label-menu-kinds .card-kind')].find((node) => node.textContent === 'event').click();
+  check('relabelling an auto-study card swaps the label only', cardOf('c').tags.join(',') === 'vocab,auto,event', {
+    tags: cardOf('c').tags,
+  });
+
+  chipOf('c').click();
+  document.querySelector('.label-menu-clear').click();
+  check('removing a label leaves where the card came from intact', cardOf('c').tags.join(',') === 'vocab,auto', {
+    tags: cardOf('c').tags,
+  });
+  check('the chip goes back to offering', chipOf('c')?.textContent === '+ label');
+
+  // Clicking outside puts it away.
+  chipOf('a').click();
+  document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  check('clicking away closes the picker', !isLabelMenuOpen());
+}
+
+/**
+ * Type a search, count what is left, then put the list back. Clearing by hand
+ * rather than by Escape: the search render is debounced, and the checks after
+ * this one need the full list on screen now.
+ */
+function filterCardsFor(host, app, query) {
+  const box = host.querySelector('.card-search');
+  box.value = query;
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  const shown = host.querySelectorAll('.card-item').length;
+  app.cardSearch = '';
+  app.render();
+  return shown;
+}
+
 /** The Flashcards tab with a search typed into it. */
 async function runCardSearch() {
   const { renderCards } = await import('../../src/ui/panels.js');
@@ -1351,6 +1428,8 @@ async function runCardSearch() {
   const clear = host.querySelector('.card-search');
   clear.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   check('escape clears the search', host.querySelectorAll('.card-item').length === 3 && app.cardSearch === '');
+
+  await runCardLabels(host, app);
 
   host.remove();
 }

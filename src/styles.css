@@ -787,7 +787,7 @@ button.tag {
   color: var(--text-faint);
 }
 
-/* What kind of card: person, event, document, term. */
+/* What kind of card: person, event, document, term, or one of your own. */
 .card-kind {
   font-size: 10px;
   text-transform: uppercase;
@@ -812,8 +812,90 @@ button.tag {
 .card-kind.is-term {
   border-color: var(--hl-blue-solid);
 }
-.card-kind.is-fact {
-  border-color: var(--hl-yellow-solid);
+.card-kind.is-own {
+  border-color: var(--text-faint);
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
+/* The chip is a button on a card in the reader: click it to label the card. */
+.card-kind-btn {
+  font-family: inherit;
+  cursor: pointer;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-kind-btn:hover {
+  border-color: var(--text-dim);
+  color: var(--text);
+}
+
+/* An unlabelled card offers, quietly, to be labelled. */
+.card-kind-btn.is-unset {
+  border-style: dashed;
+  color: var(--text-faint);
+  text-transform: none;
+  letter-spacing: 0.02em;
+  opacity: 0.75;
+}
+
+.card-kind-btn.is-unset:hover {
+  opacity: 1;
+}
+
+/* The label picker. */
+.label-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  min-width: 210px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.label-menu-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.label-menu-kinds .card-kind {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.label-menu-kinds .card-kind.is-current {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.label-menu-own {
+  display: flex;
+  gap: 6px;
+}
+
+.label-menu-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 3px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.label-menu-clear {
+  align-self: flex-start;
 }
 
 /* Search matches in the flashcard list. */

@@ -725,7 +725,9 @@ async function exportFolderDeck() {
         front: card.front,
         back: card.back,
         source: [...new Set((card.mergedFrom ?? []).map((source) => source.readingName))].join(' · '),
-        tags: card.mergedFrom?.length > 1 ? ['merged'] : [],
+        // The label rides along as an Anki tag, so the deck can be filtered
+        // by it there as well as here.
+        tags: [...(card.label ? [card.label] : []), ...(card.mergedFrom?.length > 1 ? ['merged'] : [])],
       })),
     });
     toast(`Exported ${result.exported} cards to “${result.deck}”.`, 'info', 6000);
