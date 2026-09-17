@@ -801,7 +801,7 @@ function folderReadingGroup(app, view, reading, plan, countSpans) {
       }
     }
     if (secState.loading) {
-      wrap.append(el('div', { class: 'hint', style: 'padding:6px 0;', text: 'Loading sections\u2026' }));
+      wrap.append(el('div', { class: 'hint', style: 'padding:6px 0 6px 30px;', text: 'Loading sections\u2026' }));
     } else {
       const countByKey = new Map();
       for (const planned of plan.readings) {
@@ -815,7 +815,7 @@ function folderReadingGroup(app, view, reading, plan, countSpans) {
           wrap.append(
             el(
               'div',
-              { style: 'display:flex;align-items:baseline;gap:8px;margin:10px 0 2px;' },
+              { style: 'display:flex;align-items:baseline;gap:8px;margin:10px 0 2px;padding-left:30px;' },
               el('div', {
                 style:
                   'flex:1;min-width:0;font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:.05em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
