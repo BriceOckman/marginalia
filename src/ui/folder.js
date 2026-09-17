@@ -810,13 +810,33 @@ function folderReadingGroup(app, view, reading, plan, countSpans) {
       }
       for (const group of groupUnitsBySections(units, secState.sections, unitWord)) {
         if (group.id !== 'all') {
+          const children = group.children;
+          const secAllOn = children.every((unit) => !deselected[keyOf(unit.key)]);
           wrap.append(
-            el('div', {
-              style:
-                'font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:.05em;margin:10px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
-              text: group.title,
-              title: group.title,
-            })
+            el(
+              'div',
+              { style: 'display:flex;align-items:baseline;gap:8px;margin:10px 0 2px;' },
+              el('div', {
+                style:
+                  'flex:1;min-width:0;font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:.05em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+                text: group.title,
+                title: group.title,
+              }),
+              el('button', {
+                class: 'link-btn',
+                text: secAllOn ? 'Unselect all' : 'Select all',
+                title: secAllOn
+                  ? `Leave every ${unitWord} in this section out of the quiz`
+                  : `Put every ${unitWord} in this section into the quiz`,
+                onclick: () => {
+                  for (const unit of children) {
+                    if (secAllOn) deselected[keyOf(unit.key)] = true;
+                    else delete deselected[keyOf(unit.key)];
+                  }
+                  app.render();
+                },
+              })
+            )
           );
         }
         const body = el('div', { class: 'quiz-pages' });
