@@ -2174,6 +2174,44 @@ select:focus {
   overflow: hidden;
 }
 
+/* The "what was this quiz generated from" popup. */
+.quiz-coverage-popup {
+  max-height: 60vh;
+  overflow-y: auto;
+  margin-top: 12px;
+}
+
+.quiz-coverage-group + .quiz-coverage-group {
+  margin-top: 18px;
+}
+
+.quiz-coverage-reading {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.quiz-coverage-section {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-faint);
+  margin: 10px 0 4px;
+}
+
+.quiz-coverage-section:first-child {
+  margin-top: 0;
+}
+
+.quiz-coverage-popup .quiz-coverage-row:first-of-type {
+  border-top-left-radius: var(--radius);
+  border-top-right-radius: var(--radius);
+}
+
+.quiz-coverage-popup .quiz-coverage-row:last-child {
+  border-bottom-left-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+}
+
 .quiz-coverage-row {
   display: flex;
   align-items: center;

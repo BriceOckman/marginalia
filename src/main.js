@@ -66,7 +66,7 @@ import {
 } from './hltypes.js';
 import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
-import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
+import { renderFolder, openReadingPicker, openFolderNamePrompt, openQuizCoveragePopup } from './ui/folder.js';
 import { applyExclusions, buildUnits, unitsFromAnnotations } from './quiz.js';
 import { outlineSectionsForBytes } from './pdfoutline.js';
 import { planFolderQuiz } from './folderquiz.js';
@@ -171,6 +171,9 @@ const app = {
   removeFolderQuiz,
   openReadingQuiz,
   removeReadingQuiz,
+  openFolderQuizCoverage,
+  openReadingQuizCoverage,
+  closedReadingSections,
   loadFolderReadingQuizzes,
   renderFolderQuizRunner,
   quizPreview,
@@ -1413,6 +1416,38 @@ async function openReadingQuiz(readingId, quizId, resume = false) {
   await openReadingFromFolder(readingId);
   if (resume) app.resumeQuiz(quizId);
   else app.retakeQuiz(quizId);
+}
+
+/** Popup: what a folder quiz was generated from, per reading. */
+function openFolderQuizCoverage(quizId) {
+  const quiz = (app.folderView?.quizzes ?? []).find((item) => item.id === quizId);
+  if (!quiz) return;
+  openQuizCoveragePopup(
+    app,
+    `${quiz.questions.length} questions`,
+    (quiz.coverage ?? []).map((entry) => ({
+      readingId: entry.key,
+      readingName: entry.label,
+      units: entry.units ?? [],
+    }))
+  );
+}
+
+/** Popup: what one of a folder reading's quizzes was generated from. */
+function openReadingQuizCoverage(readingId, quizId) {
+  const found = (app.folderView?.readingQuizzes ?? []).find((entry) => entry.quiz.id === quizId);
+  if (!found) return;
+  openQuizCoveragePopup(
+    app,
+    `${found.quiz.questions.length} questions · from \u201c${found.readingName}\u201d`,
+    [
+      {
+        readingId: found.readingId,
+        readingName: found.readingName,
+        units: found.quiz.coverage ?? [],
+      },
+    ]
+  );
 }
 
 /**

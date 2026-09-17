@@ -996,11 +996,23 @@ function renderFolderQuizHistory(app, view) {
       el(
         'div',
         { class: 'anno', onclick: () => app.retakeFolderQuiz(item.id) },
-        el('p', {
-          class: 'anno-quote',
-          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
-          text: `${item.questions.length} questions · ${item.coverage.length} readings`,
-        }),
+        el(
+          'p',
+          {
+            class: 'anno-quote',
+            style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          },
+          `${item.questions.length} questions · `,
+          el('button', {
+            class: 'link-btn',
+            text: `${item.coverage.length} reading${item.coverage.length === 1 ? '' : 's'}`,
+            title: 'See what this quiz was generated from',
+            onclick: (event) => {
+              event.stopPropagation();
+              app.openFolderQuizCoverage(item.id);
+            },
+          })
+        ),
         el(
           'div',
           { class: 'anno-meta', style: 'padding-left:0;' },
@@ -1042,11 +1054,23 @@ function renderFolderQuizHistory(app, view) {
           class: 'anno',
           onclick: () => app.openReadingQuiz(readingId, quiz.id, Boolean(progress)),
         },
-        el('p', {
-          class: 'anno-quote',
-          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
-          text: `${quiz.questions.length} questions · from \u201c${readingName}\u201d`,
-        }),
+        el(
+          'p',
+          {
+            class: 'anno-quote',
+            style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          },
+          `${quiz.questions.length} questions · `,
+          el('button', {
+            class: 'link-btn',
+            text: `from \u201c${readingName}\u201d`,
+            title: 'See what this quiz was generated from',
+            onclick: (event) => {
+              event.stopPropagation();
+              app.openReadingQuizCoverage(readingId, quiz.id);
+            },
+          })
+        ),
         el(
           'div',
           { class: 'anno-meta', style: 'padding-left:0;' },
@@ -1077,6 +1101,85 @@ function renderFolderQuizHistory(app, view) {
         )
       )
     );
+  }
+  return wrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Quiz coverage popup                                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a quiz was generated from: readings, then sections, then pages,
+ * each with its question count. Clicking the "N readings" / "from …"
+ * attribution on a quiz card opens this.
+ *
+ * groups: [{ readingId, readingName, units: [{ key, label, planned, asked }] }]
+ */
+export async function openQuizCoveragePopup(app, title, groups) {
+  let listHost;
+  openModal(() =>
+    el(
+      'div',
+      {},
+      el('h2', { text: 'Quiz coverage' }),
+      el('p', { class: 'hint', text: title }),
+      (listHost = el(
+        'div',
+        { class: 'quiz-coverage-popup' },
+        el('p', { class: 'hint', text: 'Loading…' })
+      ))
+    )
+  );
+
+  const content = el('div', {});
+  for (const group of groups) {
+    if (!listHost.isConnected) return; // closed while loading
+    content.append(await renderCoverageGroup(app, group, groups.length > 1));
+  }
+  if (!listHost.isConnected) return;
+  listHost.replaceChildren(...content.childNodes);
+}
+
+async function renderCoverageGroup(app, group, showReadingName) {
+  const wrap = el('div', { class: 'quiz-coverage-group' });
+  if (showReadingName) {
+    wrap.append(el('div', { class: 'quiz-coverage-reading', text: group.readingName }));
+  }
+  const units = group.units ?? [];
+  if (units.length === 0) {
+    wrap.append(
+      el('p', { class: 'hint', text: 'No per-page breakdown was stored for this quiz.' })
+    );
+    return wrap;
+  }
+  const arePages = units.every((unit) => String(unit.key).startsWith('page:'));
+  const sections = arePages
+    ? groupUnitsBySections(units, await app.closedReadingSections(group.readingId), 'page')
+    : [{ id: 'all', title: null, children: units }];
+  for (const section of sections) {
+    if (section.title) {
+      wrap.append(el('div', { class: 'quiz-coverage-section', text: section.title }));
+    }
+    for (const unit of section.children) {
+      const asked = unit.asked ?? 0;
+      const planned = unit.planned ?? asked;
+      wrap.append(
+        el(
+          'div',
+          { class: 'quiz-coverage-row' },
+          el('span', { class: 'quiz-coverage-label', text: unit.label, title: unit.label }),
+          el('span', {
+            class: 'quiz-coverage-count',
+            text: asked === planned ? `${asked}Q` : `${asked}/${planned}Q`,
+            title:
+              asked === planned
+                ? `${asked} questions generated`
+                : `${asked} of ${planned} planned questions generated`,
+          })
+        )
+      );
+    }
   }
   return wrap;
 }

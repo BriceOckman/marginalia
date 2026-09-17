@@ -321,6 +321,17 @@ async function runFolder(job, emit) {
         label: reading.name,
         planned: (reading.allocation ?? []).reduce((sum, slot) => sum + slot.count, 0),
         asked: questions.filter((question) => question.readingId === reading.id).length,
+        // Per-unit breakdown so the folder can show what each quiz drew on.
+        units: (reading.allocation ?? []).map((slot) => ({
+          key: slot.key,
+          label: slot.label,
+          planned: slot.count,
+          asked: questions.filter(
+            (question) =>
+              question.readingId === reading.id &&
+              question.unitKey === `${reading.id}::${slot.key}`
+          ).length,
+        })),
       })),
       missed,
       attempts: [],
