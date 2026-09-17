@@ -163,6 +163,7 @@ const app = {
   renderFolderQuizRunner,
   quizPreview,
   startQuizGeneration,
+  stopQuizGeneration,
   finishQuiz,
   retakeQuiz,
   showQuizSource,
@@ -2081,7 +2082,8 @@ async function startQuizGeneration() {
     return;
   }
 
-  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null };
+  const controller = new AbortController();
+  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null, quizAbort: controller };
   render();
 
   try {
@@ -2090,11 +2092,15 @@ async function startQuizGeneration() {
       sections: app.sections ?? [],
       requested: app.quizView.requested ?? preview.plan.total,
       excludedKeys: app.quizView.deselected,
+      signal: controller.signal,
       onProgress: (progress) => {
         app.quizView.progress = progress;
         render();
       },
     });
+
+    // Stop won the race with the last request: scrap the result.
+    if (controller.signal.aborted) return;
 
     if (!quiz) {
       toast('There are no notes to build a quiz from yet.', 'error', 5000);
@@ -2119,6 +2125,8 @@ async function startQuizGeneration() {
 
     app.quizView = quizViewWith({ mode: 'taking', quizId: quiz.id, index: 0, answers: {} }, app.quizView);
   } catch (err) {
+    // A stop returns to setup on its own; there is nothing to report.
+    if (controller.signal.aborted || err?.name === 'AbortError') return;
     toast(err.message, 'error', 8000);
     app.quizView = quizViewWith(
       { mode: 'setup', requested: app.quizView.requested, answers: {} },
@@ -2127,6 +2135,19 @@ async function startQuizGeneration() {
   } finally {
     render();
   }
+}
+
+/** Stop building the current quiz immediately and scrap it. */
+function stopQuizGeneration() {
+  const controller = app.quizView.quizAbort;
+  if (!controller || controller.signal.aborted || !app.quizView.generating) return;
+  controller.abort();
+  app.quizView = quizViewWith(
+    { mode: 'setup', requested: app.quizView.requested, answers: {} },
+    app.quizView
+  );
+  render();
+  toast('Quiz building stopped.');
 }
 
 function finishQuiz() {

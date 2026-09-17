@@ -256,6 +256,11 @@ export async function createQuiz({ viewer, sections, requested, excludedKeys = n
   }
 
   onProgress?.({ done: plan.allocation.length, total: plan.allocation.length, label: null });
+  if (signal?.aborted) {
+    // Stopped mid-build: a partial quiz is worse than none, so it is scrapped
+    // before anything is saved.
+    throw new DOMException('Quiz generation stopped.', 'AbortError');
+  }
   if (questions.length === 0) {
     throw new Error(
       missed[0]?.reason

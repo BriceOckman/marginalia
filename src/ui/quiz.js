@@ -119,6 +119,18 @@ function renderSetup(app, view) {
         text: `One request per part of the reading, so every one of the ${plan.units} gets covered.`,
       })
     );
+    wrap.append(
+      el(
+        'div',
+        { style: 'margin-top:12px;' },
+        el('button', {
+          class: 'btn btn-danger',
+          text: 'Stop',
+          title: 'Stop building this quiz and discard it',
+          onclick: () => app.stopQuizGeneration(),
+        })
+      )
+    );
     return wrap;
   }
 
