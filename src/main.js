@@ -1976,17 +1976,50 @@ function allUnits() {
 }
 
 /** Study every unit that hasn't been studied yet, without waiting for scrolling. */
-function studyDocument() {
+/**
+ * "Study the rest" / "Study document": queue the unstudied remainder.
+ *
+ * PDFs go as a background job — it runs on its own (progress on the library
+ * row, resumable across launches, results merging live into the reader) and
+ * needs only the API key, not the auto-study-while-reading toggle. HTML/DOCX
+ * can't background-study, so the rest goes through the foreground queue
+ * instead — but as an explicit action it skips the toggle gate too.
+ */
+async function studyDocument() {
   if (!requireKey()) return;
-  if (!app.settings.autoStudy) {
-    toast('Auto-study is turned off in Settings.', 'error', 5000);
+  const doc = state.doc;
+  if (!doc || !app.viewer) return;
+  if (doc.docType === 'pdf') {
+    const pages = app.viewer
+      .listScopes()
+      .map((scope) => Number(String(scope).split(':')[1]))
+      .filter((page) => Number.isInteger(page) && !isStudied(`page:${page}`));
+    if (pages.length === 0) {
+      toast('Every page of this document has already been studied.');
+      return;
+    }
+    if (app.bgStudy?.liveJobFor(doc.libraryId)) {
+      toast(
+        `Background study is already running for “${doc.name}” — its results land here as they finish.`,
+        'info',
+        5000
+      );
+      return;
+    }
+    try {
+      await app.bgStudy.addJob({
+        libraryId: doc.libraryId,
+        name: doc.name,
+        from: Math.min(...pages),
+        to: Math.max(...pages),
+      });
+    } catch (err) {
+      toast(err.message, 'error', 5000);
+    }
     return;
   }
-  app.autoStudy.enqueueAll(allUnits());
-  if (app.autoStudy.pending() === 0) {
-    const unit = app.viewer?.type === 'pdf' ? 'page' : 'section';
-    toast(`Every ${unit} of this document has already been studied.`);
-  }
+  app.autoStudy.enqueueAll(allUnits(), { manual: true });
+  if (app.autoStudy.pending() === 0) toast('Every section of this document has already been studied.');
 }
 
 /** Re-queue the pages that failed, after the user has had a chance to switch models. */

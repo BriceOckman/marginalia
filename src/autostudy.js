@@ -334,11 +334,13 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
   return {
     /**
      * @param unit {key, scope, label, getText():Promise<string>, window?:{start,end}}
-     * @param opts {front?: boolean, force?: boolean}  front jumps the queue
-     *   (the page in view); force re-studies even if already recorded
+     * @param opts {front?: boolean, force?: boolean, manual?: boolean}  front jumps the queue
+     *   (the page in view); force re-studies even if already recorded; manual marks an
+     *   explicit user action ("Study the rest"), which doesn't need the
+     *   auto-study-while-reading toggle — the automatic paths do.
      */
-    enqueue(unit, { front = false, force = false } = {}) {
-      if (!studyTarget.enabled()) return;
+    enqueue(unit, { front = false, force = false, manual = false } = {}) {
+      if (!manual && !studyTarget.enabled()) return;
       if (!force && studyTarget.isStudied(unit.key)) return;
 
       if (queued.has(unit.key)) {

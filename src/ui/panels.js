@@ -136,7 +136,9 @@ function studyHeader(app) {
           text: done ? 'Study the rest' : 'Study document',
           title: allStudied
             ? 'Every page is already studied'
-            : 'Highlight the vocabulary, with a card for each term, on every unstudied page',
+            : app.viewer?.type === 'pdf'
+              ? 'Queue a background study of every unstudied page — it keeps going on its own and its results land here live'
+              : 'Highlight the vocabulary, with a card for each term, on every unstudied section',
           disabled: allStudied,
           onclick: () => app.studyDocument(),
         }),
