@@ -243,10 +243,10 @@ every card of that kind, and each card shows a small kind label):
 
 | Kind | What it is | What the back leads with |
 | --- | --- | --- |
-| **person** | a named individual, or a named group acting as one (a party, a court, a dynasty) | who they were — role, place, era — then why they matter here |
-| **event** | a dated happening: a battle, treaty signing, election, discovery, ruling, law passed | the date first, as precise as the text gives it, then what happened and why it mattered |
-| **document** | a named text: a treaty, act, charter, constitution, paper, letter, speech, ruling | who issued or wrote it and when, then what it established or argued |
-| **term** | a technical term, named concept, doctrine, principle, jargon | a plain definition, then how this text uses it |
+| **person** | a named individual, or a named group acting as one (a party, a court, a dynasty) | who they were — role, place, era — and the one thing they did that this text leans on |
+| **event** | a dated happening: a battle, treaty signing, election, discovery, ruling, law passed | the date first, as precise as the text gives it, then what happened |
+| **document** | a named text: a treaty, act, charter, constitution, paper, letter, speech, ruling | who issued it and when, and what it established |
+| **term** | a technical term, named concept, doctrine, principle, jargon | the plain-language gist, then the precise statement of it |
 
 The front is always the name **as printed in the text**, which is what lets the app anchor it,
 underline it wherever it recurs, and search it. A date on its own is never an item — the event
@@ -310,7 +310,32 @@ you have an API key, a back is drafted automatically; you can edit
 either face in place, or rewrite the back yourself. Cards keep a link back to the passage they
 came from.
 
-A drafted back has to be **a definition, not a description of the reading**. Asking a model for
+#### A back is read in a few seconds
+
+Every back in the app — the one **Draft back** writes for a card you made, and the one auto-study
+writes for each vocabulary term — has the same shape, because they are read the same way: at
+midnight, in a stack of forty, with no document at hand.
+
+> **ONE sentence saying what it is: the plain-language gist first, then the precise statement of
+> it in the same breath. Then at most one more sentence, and only if there is a fact worth
+> carrying — a date, the mechanism, what it contrasts with, who is associated with it.**
+
+Plain first, precise second, so the card is understood before it is parsed, without giving up the
+vocabulary an exam would use:
+
+> **federalism** — Two levels of government share power, each with a sphere of its own —
+> formally, authority is constitutionally divided between a national government and regional
+> units, neither able to abolish the other's. In the US that division dates from 1787.
+
+Never a third sentence, and **forty-five words is the ceiling** — most terms need half of that.
+No preamble ("This refers to…"), no hedging, no second way of saying the same thing. The ceiling
+is enforced on the way back as well: `isConcise` in `electron/lib/cardtext.js` counts words and
+sentences (an abbreviation like *r. 1199–1216* or *cf.* is not a sentence end), and a back that
+overruns it earns the same single retry a thin or self-referential one does — told, in as many
+words, that it rambled. The request's token ceiling is set to match, because a reply that cannot
+fit in it was going to ramble anyway.
+
+A drafted back also has to be **a definition, not a description of the reading**. Asking a model for
 "the definition according to this passage" reliably produces backs like *"a concept the reading
 introduces in the context of the author's argument"* — true, and useless three weeks later when
 the reading isn't in front of you. So the card prompt is deliberately the opposite of the reading
@@ -321,11 +346,12 @@ facts, figures, mechanisms or named examples anyone working in that area would t
 knowledge.
 
 That is enforced rather than requested. A draft is rejected if it refers to its own source —
-"this reading", "the text", "the passage", "the author", "according to", "as used here" — or if
-it is too thin to teach anything on its own (mostly restating the front, or just a fragment).
-On rejection the model is asked again, told which phrase was the problem, and the retry is only
-kept if it is actually better than the first attempt. The phrase list and the substance check are
-plain functions in `electron/lib/cardtext.js`, so they are unit-tested instead of hoped for.
+"this reading", "the text", "the passage", "the author", "according to", "as used here" — if it
+is too thin to teach anything on its own (mostly restating the front, or just a fragment), or if
+it rambles past the ceiling above. On rejection the model is asked again, told which of the three
+was the problem, and the retry is only kept if it is better on every count than the first attempt.
+The phrase list, the substance check and the length check are plain functions in
+`electron/lib/cardtext.js`, so they are unit-tested instead of hoped for.
 
 **Search** (the box at the top of the tab) filters the list as you type. Every word you enter has
 to appear somewhere on a card — front, back, page or tags, in any order, ignoring case and

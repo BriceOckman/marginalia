@@ -4,7 +4,7 @@ import { studyPrompt, STUDY_SYSTEM } from './prompts/study.js';
 import { normalizeVocabKind } from './prompts/vocab.js';
 import { filterVocabulary } from './relevance.js';
 import { parseQuizJson, shuffleChoices } from './quizjson.js';
-import { cleanCardBack, selfReferentialMatch, isSubstantive } from './cardtext.js';
+import { cleanCardBack, selfReferentialMatch, isSubstantive, isConcise } from './cardtext.js';
 import { parseGroupsJson, parseMergedCard } from './groupjson.js';
 import {
   chatCompletion,
@@ -392,13 +392,14 @@ export async function generateQuizQuestions({ docTitle, unitKey, unitLabel, note
  */
 const CARD_SYSTEM =
   'You write flashcard backs for a student. A back must teach the concept on its own, months ' +
-  'later, with no document at hand. State what the term actually means in its field: the ' +
-  'established definition, and the concrete facts, figures, mechanisms or named examples that ' +
-  'anyone working in that area would treat as common knowledge. Use the surrounding context ' +
-  'only to decide which sense of the term is meant and which details matter. ' +
-  'Never describe the source. Never write "this reading", "the text", "the passage", ' +
-  '"the document", "the author", "according to", or "as used here". Write the subject matter ' +
-  'itself, as a reference book would.';
+  'later, with no document at hand — and it is read in a few seconds, at midnight, so it is ' +
+  'SHORT. Say the everyday gist first, in words someone outside the field would follow, then ' +
+  'the precise statement of it in the same breath. Keep the rigour and the vocabulary an exam ' +
+  'would use; spend no words on preamble, hedging, or a second way of saying the same thing. ' +
+  'Use the surrounding context only to decide which sense of the term is meant and which ' +
+  'details matter. Never describe the source. Never write "this reading", "the text", "the ' +
+  'passage", "the document", "the author", "according to", or "as used here". Write the ' +
+  'subject matter itself.';
 
 export async function suggestDefinition({ term, context, docTitle }) {
   const ask = (extra = '') =>
@@ -412,10 +413,13 @@ export async function suggestDefinition({ term, context, docTitle }) {
       docTitle ? `Subject area, for tone: ${docTitle}` : '',
       '',
       'Write the BACK of the card:',
-      '- Start by saying what it IS — a direct definition, not a preamble.',
-      '- Then add the substance a student is expected to know: how it works, what it contrasts ' +
-        'with, who is associated with it, a number or date if one is standard.',
-      '- Two to four sentences. Plain prose. No headers, no bullets, no markdown, no quotation marks.',
+      '- ONE sentence saying what it is: the plain-language gist first, then the precise ' +
+        'statement of it in the same sentence. No preamble, no "this refers to".',
+      '- Then AT MOST one more sentence, and only if there is a fact worth carrying: a date, the ' +
+        'mechanism, what it contrasts with, who is associated with it. If the first sentence ' +
+        'already says everything, stop there.',
+      '- Never a third sentence. Forty-five words is the ceiling, and most terms need half that.',
+      '- Plain prose. No headers, no bullets, no markdown, no quotation marks.',
       '- Do not restate the term as the whole first clause, and do not mention any document, ' +
         'reading, passage, text, page or author.',
       extra,
@@ -423,33 +427,44 @@ export async function suggestDefinition({ term, context, docTitle }) {
       .filter(Boolean)
       .join('\n');
 
+  // The ceiling is deliberately tight: a back that cannot fit in it is a back
+  // that was going to ramble.
   let result = await complete({
     system: CARD_SYSTEM,
     user: ask(),
-    maxTokens: 600,
+    maxTokens: 260,
     label: 'card back',
   });
   let text = cleanCardBack(result.text);
 
-  // A back that talks about the source is the exact failure this call had
-  // before; one firm retry naming the offending phrase fixes it nearly always.
+  // Three ways a back comes back wrong, each worth one firm retry that names
+  // what was wrong: it talked about the source (the failure this call had
+  // before anything else), it said too little to learn from, or it ran on.
   const offender = selfReferentialMatch(text);
-  if (offender || !isSubstantive(text, term)) {
-    const complaint = offender
-      ? `Your previous answer referred to the source ("${offender}"). Never do that.`
-      : 'Your previous answer was too thin to learn from.';
+  const thin = !isSubstantive(text, term);
+  const wordy = !isConcise(text);
+  if (offender || thin || wordy) {
+    let complaint;
+    if (offender) complaint = `Your previous answer referred to the source ("${offender}"). Never do that.`;
+    else if (thin) complaint = 'Your previous answer was too thin to learn from.';
+    else complaint = 'Your previous answer rambled. One sentence of definition, at most one more of fact, then stop.';
+
     result = await complete({
       system: CARD_SYSTEM,
       user: ask(
-        `\nIMPORTANT: ${complaint} Write only about the subject itself — what it is, how it ` +
-          'works, what facts are standard knowledge about it. Be concrete and specific.'
+        `\nIMPORTANT: ${complaint} Write only about the subject itself — the plain gist, then ` +
+          'the precise statement, then at most one fact worth carrying. Concrete, specific, and short.'
       ),
-      maxTokens: 600,
+      maxTokens: 260,
       label: 'card back (retry)',
     });
     const retried = cleanCardBack(result.text);
-    // Keep the retry only if it is actually better.
-    if (!selfReferentialMatch(retried) && isSubstantive(retried, term)) text = retried;
+    // Keep the retry only if it is actually better on every count.
+    const better =
+      !selfReferentialMatch(retried) &&
+      isSubstantive(retried, term) &&
+      (isConcise(retried) || !wordy);
+    if (better) text = retried;
   }
 
   return { ...result, text };
