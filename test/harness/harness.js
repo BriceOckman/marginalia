@@ -1262,6 +1262,107 @@ async function runScan() {
 }
 
 /**
+ * A note being typed on a highlight must survive the panel redrawing.
+ *
+ * Making a highlight and pressing Note opens this editor, and the store emits
+ * twice on the way — once for the new annotation, once for the debounced
+ * 'saved' after it is written — so a panel that rebuilds on every emit took
+ * the box away a fraction of a second after it appeared, with whatever had
+ * been typed into it.
+ */
+async function runNoteEditor(viewer) {
+  const { renderHighlights } = await import('../../src/ui/panels.js');
+  const store = await import('../../src/store.js');
+  const scope = viewer.listScopes()[0];
+  const index = viewer.scopeIndex(scope);
+  const phrase = 'Reading without reflection';
+
+  state.doc = { name: 'sample.pdf', libraryId: 'harness' };
+  state.settings = { autoStudy: false, hasApiKey: false };
+  state.sidecar = {
+    annotations: [
+      {
+        id: 'hl_note',
+        scope,
+        color: 'yellow',
+        note: '',
+        tags: [],
+        pageLabel: 'The document',
+        createdAt: new Date().toISOString(),
+        selector: selectorForPhrase(index, phrase).selector,
+      },
+    ],
+    flashcards: [],
+    conversations: [],
+    summary: { overview: null, sections: [] },
+    autoStudy: {},
+  };
+  state.activeAnnotationId = 'hl_note';
+  state.tab = 'highlights';
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = {
+    viewer,
+    sections: [],
+    settings: state.settings,
+    autoStudy: null,
+    render: () => renderHighlights(host, app),
+    refreshHighlights: () => renderHighlights(host, app),
+    focusAnnotation() {},
+    createCardFromAnnotation() {},
+    askAbout() {},
+    studyDocument() {},
+    studyAgain() {},
+    stopStudy() {},
+    resumeStudy() {},
+    retryFailedStudy() {},
+    retryPageStudy() {},
+  };
+  app.render();
+
+  // This is what the toolbar's Note button does once the highlight exists.
+  host.querySelector('.anno.is-active .link-btn').click();
+  check('pressing Note opens the note box', Boolean(host.querySelector('.note-editor')));
+
+  const textarea = host.querySelector('.note-editor textarea');
+  textarea.value = 'the kindling is slow work';
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+  // The emits that follow creating a highlight, in the order they arrive.
+  app.render();
+  check('the note box survives the panel redrawing', Boolean(host.querySelector('.note-editor')), {
+    html: host.querySelector('.anno')?.className,
+  });
+  check(
+    'and keeps what had been typed into it',
+    host.querySelector('.note-editor textarea')?.value === 'the kindling is slow work',
+    { value: host.querySelector('.note-editor textarea')?.value }
+  );
+  check('the caret is still in the box', document.activeElement === host.querySelector('.note-editor textarea'));
+
+  // Saving writes the note, closes the box, and the redraw after it stays closed.
+  host.querySelector('.note-editor .btn-primary').click();
+  check('saving stores the note', store.getAnnotation('hl_note')?.note === 'the kindling is slow work', {
+    note: store.getAnnotation('hl_note')?.note,
+  });
+  check('and closes the box', !host.querySelector('.note-editor'));
+  app.render();
+  check('which stays closed on the next redraw', !host.querySelector('.note-editor'));
+
+  // Cancel throws the draft away for good, redraw or no redraw.
+  host.querySelector('.anno.is-active .link-btn').click();
+  host.querySelector('.note-editor textarea').value = 'a second thought';
+  host.querySelector('.note-editor textarea').dispatchEvent(new Event('input', { bubbles: true }));
+  host.querySelector('.note-editor .btn:not(.btn-primary)').click();
+  app.render();
+  check('cancelling does not bring the draft back', !host.querySelector('.note-editor'));
+  check('and leaves the saved note alone', store.getAnnotation('hl_note')?.note === 'the kindling is slow work');
+
+  host.remove();
+}
+
+/**
  * Labelling a card by hand: the chip in a card's action row is a button, the
  * picker offers auto-study's four and a box for a word of the reader's own,
  * and what it writes is a tag — searchable, exportable, and side by side with
@@ -1749,6 +1850,7 @@ async function runHtml() {
 
   await runInteractions(viewer, index, second);
   await runCardSearch();
+  await runNoteEditor(viewer);
   await runFolder();
 
   result.rendered = true;

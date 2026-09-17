@@ -29,8 +29,24 @@ function emptyState(title, body) {
 /* Highlights (annotations)                                                */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The highlight whose note is being written, and what has been written into
+ * it so far.
+ *
+ * This panel rebuilds itself from scratch on every store emit, and making a
+ * highlight emits twice — once for the annotation, once for the debounced
+ * "saved" that follows it being written to disk. Pressing Note on a fresh
+ * highlight therefore opened the box and then, a fraction of a second later,
+ * a redraw took it away again along with whatever had been typed. So the
+ * panel remembers the box across a rebuild and puts it back.
+ */
+let openNote = null; // { id, draft }
+
 export function renderHighlights(host, app) {
   const annotations = [...(state.sidecar?.annotations ?? [])].sort(compareAnnotations);
+  // Whether the reader was typing in the note box, so the caret can go back
+  // where it was rather than being handed to the document.
+  const wasTyping = host.contains(document.activeElement) && document.activeElement?.tagName === 'TEXTAREA';
   host.replaceChildren();
 
   host.append(studyHeader(app));
@@ -50,6 +66,21 @@ export function renderHighlights(host, app) {
   for (const annotation of annotations) {
     host.append(noteCard(annotation, app));
   }
+
+  restoreNoteEditor(host, annotations, app, wasTyping);
+}
+
+/** Put the note box back after a rebuild, with its draft and its caret. */
+function restoreNoteEditor(host, annotations, app, wasTyping) {
+  if (!openNote) return;
+  const annotation = annotations.find((item) => item.id === openNote.id);
+  const card = host.querySelector(`.anno[data-id="${openNote.id}"]`);
+  if (!annotation || !card) {
+    // The highlight it belonged to is gone (deleted, or a different reading).
+    openNote = null;
+    return;
+  }
+  openNoteEditor(card, annotation, app, { draft: openNote.draft, focus: wasTyping });
 }
 
 /** Coverage, controls, and the colour legend for the auto-study pass. */
@@ -176,6 +207,7 @@ function noteCard(annotation, app) {
     'div',
     {
       class: `anno${isActive ? ' is-active' : ''}`,
+      'data-id': annotation.id,
       onclick: () => app.focusAnnotation(annotation.id),
     },
     swatch,
@@ -235,14 +267,24 @@ function linkButton(label, onClick, extra = '') {
   return el('button', { class: `link-btn ${extra}`, text: label, onclick: onClick });
 }
 
-function openNoteEditor(card, annotation, app) {
+/**
+ * @param opts.draft  text to put in the box instead of the stored note (a
+ *                    draft being restored after a rebuild)
+ * @param opts.focus  whether to put the caret in the box
+ */
+function openNoteEditor(card, annotation, app, { draft = null, focus = true } = {}) {
   const existing = card.querySelector('.note-editor');
   if (existing) {
     existing.remove();
+    openNote = null;
     return;
   }
   const textarea = el('textarea', { rows: 3, placeholder: 'Your note…' });
-  textarea.value = annotation.note ?? '';
+  textarea.value = draft ?? annotation.note ?? '';
+  openNote = { id: annotation.id, draft: textarea.value };
+  textarea.addEventListener('input', () => {
+    openNote = { id: annotation.id, draft: textarea.value };
+  });
   const editor = el(
     'div',
     { class: 'note-editor', style: 'margin-top:8px;padding-left:9px;' },
@@ -255,6 +297,7 @@ function openNoteEditor(card, annotation, app) {
         text: 'Cancel',
         onclick: (event) => {
           event.stopPropagation();
+          openNote = null;
           editor.remove();
         },
       }),
@@ -263,6 +306,9 @@ function openNoteEditor(card, annotation, app) {
         text: 'Save',
         onclick: (event) => {
           event.stopPropagation();
+          // Cleared before the redraw, or the box would be restored onto the
+          // note it just saved.
+          openNote = null;
           updateAnnotation(annotation.id, { note: textarea.value.trim() });
           app.refreshHighlights();
         },
@@ -271,7 +317,11 @@ function openNoteEditor(card, annotation, app) {
   );
   editor.addEventListener('click', (event) => event.stopPropagation());
   card.append(editor);
-  textarea.focus();
+  if (focus) {
+    textarea.focus();
+    // A restored draft keeps the caret at the end, where the typing stopped.
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }
 }
 
 /* ------------------------------------------------------------------ */
