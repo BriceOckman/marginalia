@@ -302,6 +302,44 @@ export function studyFailures() {
 }
 
 /**
+ * Fold one background-study page's results into the open document: the
+ * highlights and cards it made, plus its ledger entries. Everything is
+ * matched by id/key, so merging the same delta twice is a no-op. Returns the
+ * page scopes that gained ledger entries, so the caller can repaint them.
+ */
+export function mergeBackgroundResults({ annotations = [], flashcards = [], studied = {} } = {}) {
+  if (!state.sidecar) return [];
+  const scopes = [];
+
+  const haveAnnotations = new Set(state.sidecar.annotations.map((annotation) => annotation.id));
+  for (const annotation of annotations) {
+    if (!annotation?.id || haveAnnotations.has(annotation.id)) continue;
+    state.sidecar.annotations.push(annotation);
+    haveAnnotations.add(annotation.id);
+  }
+
+  const haveFlashcards = new Set(state.sidecar.flashcards.map((card) => card.id));
+  for (const card of flashcards) {
+    if (!card?.id || haveFlashcards.has(card.id)) continue;
+    state.sidecar.flashcards.push(card);
+    haveFlashcards.add(card.id);
+  }
+
+  state.sidecar.autoStudy ??= {};
+  for (const [key, info] of Object.entries(studied ?? {})) {
+    state.sidecar.autoStudy[key] = info;
+    const scope = String(key).split(':')[0] === 'page' ? key : null;
+    if (scope && !scopes.includes(scope)) scopes.push(scope);
+  }
+
+  if (annotations.length || flashcards.length || Object.keys(studied ?? {}).length) {
+    persist();
+    emit('annotations');
+  }
+  return scopes;
+}
+
+/**
  * Remove everything auto-study produced for one unit, so it can be studied
  * again from scratch. Only items tagged `auto` are touched: highlights, notes
  * and cards you made yourself on the same page are left alone.

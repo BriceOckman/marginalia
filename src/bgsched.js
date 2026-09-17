@@ -8,7 +8,7 @@
  *   id, libraryId, name,
  *   from, to,            // 1-based inclusive page range
  *   done: number[],      // pages finished (persisted)
- *   status,              // queued | active | paused | done | failed | cancelled
+ *   status,              // queued | active | done | failed | cancelled
  *   createdAt, error?,
  * }
  */
@@ -35,13 +35,13 @@ export function createJobQueue() {
     nextQueued() {
       return jobs.find((job) => job.status === 'queued') ?? null;
     },
-    /** A live (queued/active/paused) job for this document, if any. */
+    /** A live (queued/active) job for this document, if any. */
     liveFor(libraryId) {
       return (
         jobs.find(
           (job) =>
             job.libraryId === libraryId &&
-            (job.status === 'queued' || job.status === 'active' || job.status === 'paused')
+            (job.status === 'queued' || job.status === 'active')
         ) ?? null
       );
     },
@@ -78,15 +78,6 @@ export function remainingPages(job) {
   return out;
 }
 
-/**
- * Background work yields whenever auto-study is doing anything at all —
- * running a page or holding queued pages. The background loop checks this
- * between pages, so the page in flight always wraps up before yielding.
- */
-export function shouldYieldToAutoStudy({ running, pending }) {
-  return Boolean(running) || Number(pending) > 0;
-}
-
 /** First page in [from, to] not in the studied set, or null when all are done. */
 export function firstUnstudiedPage(from, to, isStudiedKey) {
   for (let page = from; page <= to; page += 1) {
@@ -114,7 +105,7 @@ export function sanitizeJobs(raw) {
     const f = Math.floor(Number(from));
     const t = Math.floor(Number(to));
     if (!Number.isFinite(f) || !Number.isFinite(t) || f < 1 || f > t) continue;
-    if (!['queued', 'active', 'paused'].includes(status)) continue;
+    if (!['queued', 'active'].includes(status)) continue;
     out.push({
       id,
       libraryId,

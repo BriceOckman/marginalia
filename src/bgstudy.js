@@ -1,10 +1,13 @@
 /**
  * Background study: study a PDF's pages without opening it.
  *
- * Jobs queue FIFO and run one page at a time. Auto-study always wins: before
- * every page the loop checks whether the foreground auto-study is running or
- * holding queued pages, and if so it pauses — the page in flight always wraps
- * up first — then resumes automatically once auto-study goes idle.
+ * Jobs queue FIFO and run one page at a time. The background run keeps going
+ * even while the document is open in the reader: it shares the serial model
+ * lane with the foreground, the page being read is always studied first by
+ * the foreground, and results merge both ways — the background flush only
+ * ever adds what it studied (never a stale whole-sidecar overwrite), and the
+ * foreground folds each finished background page into the open document so
+ * its highlights show up live.
  *
  * Results land in the document's sidecar through the same pipeline
  * auto-study uses (a background study target), so opening the document later
@@ -15,23 +18,85 @@ import { openHeadlessPdf } from './bgtext.js';
 import { buildAnnotation, buildFlashcard } from './store.js';
 import { coveredSubjects } from './dedupe.js';
 import { uid } from './util.js';
-import {
-  createJobQueue,
-  remainingPages,
-  shouldYieldToAutoStudy,
-  sanitizeJobs,
-} from './bgsched.js';
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+import { createJobQueue, remainingPages, sanitizeJobs } from './bgsched.js';
 
 /**
  * A study target for a document that was never opened. Annotations,
  * flashcards and ledger entries accumulate in the in-memory sidecar and are
- * flushed to disk through sidecar:write after every page, so a crash loses at
- * most the page in flight.
+ * flushed to disk after every page, so a crash loses at most the page in
+ * flight.
+ *
+ * The flush is a read-modify-write merge: only the annotations, flashcards
+ * and ledger entries this job added are applied to the sidecar as it stands
+ * on disk. The reader may be open on the same document (its store writes the
+ * sidecar too), and a whole-sidecar overwrite would silently drop whatever
+ * the reader saved after this job loaded.
  */
-function backgroundTarget({ libraryId, docName, settings }) {
+function backgroundTarget({ libraryId, docName, settings, isForegroundStudied }) {
   let sidecar = null;
+  // Baselines from load time, so takeDelta only ever returns what this job added.
+  const baseAnnotationIds = new Set();
+  const baseFlashcardIds = new Set();
+  const writtenKeys = new Set(); // autoStudy keys this job recorded since the last flush
+
+  /**
+   * What this job added since load (or since the last takeDelta), and reset
+   * the baselines so the next call only returns newer items.
+   */
+  function takeDelta() {
+    const annotations = (sidecar?.annotations ?? []).filter(
+      (annotation) => !baseAnnotationIds.has(annotation.id)
+    );
+    const flashcards = (sidecar?.flashcards ?? []).filter((card) => !baseFlashcardIds.has(card.id));
+    const studied = {};
+    for (const key of writtenKeys) studied[key] = sidecar.autoStudy[key];
+    for (const annotation of annotations) baseAnnotationIds.add(annotation.id);
+    for (const card of flashcards) baseFlashcardIds.add(card.id);
+    writtenKeys.clear();
+    return { annotations, flashcards, studied };
+  }
+
+  /**
+   * Merge this job's additions into the sidecar as it stands on disk, and
+   * return them so the caller can forward them (e.g. to the open reader).
+   *
+   * Flushes run one at a time: onChange is not awaited by the study loop, so
+   * two fast pages could otherwise interleave their read-modify-writes and
+   * the second write would drop the first page's additions.
+   */
+  let flushChain = Promise.resolve();
+  async function doFlush() {
+    if (!sidecar) return { annotations: [], flashcards: [], studied: {} };
+    const delta = takeDelta();
+    if (!delta.annotations.length && !delta.flashcards.length && !Object.keys(delta.studied).length) {
+      return delta;
+    }
+    const fresh = await window.api.readSidecar(libraryId);
+    fresh.autoStudy ??= {};
+    fresh.annotations ??= [];
+    fresh.flashcards ??= [];
+    const haveAnnotations = new Set(fresh.annotations.map((annotation) => annotation.id));
+    for (const annotation of delta.annotations) {
+      if (haveAnnotations.has(annotation.id)) continue;
+      fresh.annotations.push(annotation);
+      haveAnnotations.add(annotation.id);
+    }
+    const haveFlashcards = new Set(fresh.flashcards.map((card) => card.id));
+    for (const card of delta.flashcards) {
+      if (haveFlashcards.has(card.id)) continue;
+      fresh.flashcards.push(card);
+      haveFlashcards.add(card.id);
+    }
+    Object.assign(fresh.autoStudy, delta.studied);
+    await window.api.writeSidecar(libraryId, fresh);
+    return delta;
+  }
+  function flush() {
+    const run = flushChain.then(doFlush);
+    // A failed flush must not wedge the chain for the pages after it.
+    flushChain = run.catch(() => {});
+    return run;
+  }
 
   return {
     async load(doc = null) {
@@ -39,6 +104,9 @@ function backgroundTarget({ libraryId, docName, settings }) {
       sidecar.autoStudy ??= {};
       sidecar.annotations ??= [];
       sidecar.flashcards ??= [];
+      for (const annotation of sidecar.annotations) baseAnnotationIds.add(annotation.id);
+      for (const card of sidecar.flashcards) baseFlashcardIds.add(card.id);
+      writtenKeys.clear();
       if (doc) {
         // Keep the document block honest, the way openDocument does.
         sidecar.document = {
@@ -62,10 +130,14 @@ function backgroundTarget({ libraryId, docName, settings }) {
       ]),
     isStudied: (key) => {
       const entry = sidecar?.autoStudy?.[key];
-      return Boolean(entry) && !entry.error;
+      if (entry && !entry.error) return true;
+      // The reader may have studied the page after this job loaded: check
+      // the live foreground ledger so the same page is never studied twice.
+      return Boolean(isForegroundStudied?.(libraryId, key));
     },
     markStudied: (key, info = {}) => {
       sidecar.autoStudy[key] = { ...info, at: new Date().toISOString() };
+      writtenKeys.add(key);
     },
     markFailed: (key, { error, label } = {}) => {
       const previous = sidecar.autoStudy[key] ?? {};
@@ -75,6 +147,7 @@ function backgroundTarget({ libraryId, docName, settings }) {
         attempts: (previous.attempts ?? 0) + 1,
         at: new Date().toISOString(),
       };
+      writtenKeys.add(key);
     },
     annotations: () => sidecar?.annotations ?? [],
     flashcards: () => sidecar?.flashcards ?? [],
@@ -88,16 +161,20 @@ function backgroundTarget({ libraryId, docName, settings }) {
       sidecar.flashcards.push(card);
       return card;
     },
-    flush: async () => {
-      if (sidecar) await window.api.writeSidecar(libraryId, sidecar);
-    },
+    /**
+     * What this job added since load (or since the last takeDelta). The
+     * flush path consumes it; exposed so a future test or caller can
+     * inspect the pending delta without writing it.
+     */
+    takeDelta,
+    /** Merge this job's additions into the sidecar on disk; see flush above. */
+    flush,
   };
 }
 
-export function createBackgroundStudy({ autoStudy, settings, onEvent, openText = openHeadlessPdf, idlePollMs = 1200 }) {
+export function createBackgroundStudy({ settings, onEvent, openText = openHeadlessPdf, isForegroundStudied = null }) {
   const queue = createJobQueue();
   const cancelled = new Set(); // job ids cancelled while active
-  const takenOver = new Set(); // job ids handed to the foreground on open
   let pumping = false;
   let activeJob = null;
   let activeStudy = null;
@@ -132,7 +209,7 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
       await window.api.bgJobs.write(
         queue
           .all()
-          .filter((job) => job.status === 'queued' || job.status === 'active' || job.status === 'paused')
+          .filter((job) => job.status === 'queued' || job.status === 'active')
           .map((job) => ({
             id: job.id,
             libraryId: job.libraryId,
@@ -150,37 +227,13 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
   }
 
   function isGone(job) {
-    return cancelled.has(job.id) || takenOver.has(job.id);
-  }
-
-  /** Wait until the foreground auto-study is idle, pausing the job meanwhile. */
-  async function waitForForegroundIdle(job) {
-    let paused = false;
-    for (;;) {
-      if (isGone(job)) return;
-      const busy = shouldYieldToAutoStudy({
-        running: autoStudy.isRunning(),
-        pending: autoStudy.pending(),
-      });
-      if (!busy) break;
-      if (!paused) {
-        paused = true;
-        job.status = 'paused';
-        emit({ kind: 'job-paused', job: snapshot(job) });
-        await persist();
-      }
-      await sleep(idlePollMs);
-    }
-    if (paused && !isGone(job)) {
-      job.status = 'active';
-      emit({ kind: 'job-resumed', job: snapshot(job) });
-    }
+    return cancelled.has(job.id);
   }
 
   async function runJob(job) {
     const doc = await window.api.loadDocument(job.libraryId);
     if (doc.docType !== 'pdf') throw new Error('Background study only supports PDFs.');
-    const target = backgroundTarget({ libraryId: job.libraryId, docName: doc.name, settings });
+    const target = backgroundTarget({ libraryId: job.libraryId, docName: doc.name, settings, isForegroundStudied });
     await target.load(doc);
 
     const text = await openText(doc, {
@@ -202,7 +255,6 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
 
     const study = createAutoStudy({
       target,
-      beforeUnit: () => waitForForegroundIdle(job),
       onStatus: (status) => {
         if (status.kind === 'study') {
           job.currentPage = Number(String(status.key).split(':')[1]) || null;
@@ -215,13 +267,14 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
       onChange: async (scope) => {
         const page = Number(String(scope).split(':')[1]);
         if (Number.isInteger(page) && !job.done.includes(page)) job.done.push(page);
+        let delta = null;
         try {
-          await target.flush();
+          delta = await target.flush();
         } catch (err) {
           console.error('[bgstudy] sidecar flush failed', err);
         }
         await persist();
-        emit({ kind: 'job-progress', job: snapshot(job) });
+        emit({ kind: 'job-progress', job: snapshot(job), delta });
       },
     });
     activeStudy = study;
@@ -238,12 +291,12 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
         getText: () => text.pageText(page),
       }));
       if (units.length === 0 || isGone(job)) {
-        // Nothing to do — or a cancel/takeover landed while the document was
+        // Nothing to do — or a cancel landed while the document was
         // loading, when stop() would have hit a not-yet-created study and
         // been a silent no-op. Don't enqueue anything: stop() before
         // enqueueAll only stops the first drain pass (a stopped drain resets
-        // itself for reuse), so later pages would study anyway. The branches
-        // below retire the job from the durable cancelled/takenOver sets.
+        // itself for reuse), so later pages would study anyway. The branch
+        // below retires the job from the durable cancelled set.
         outcome = {
           kind: 'study-done',
           totals: { units: 0, vocab: 0, duplicates: 0 },
@@ -264,13 +317,17 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
       }
     }
 
-    // Handed to the foreground while running: the open document owns the
-    // rest now; stay quiet.
-    if (takenOver.has(job.id)) {
-      takenOver.delete(job.id);
-      return;
+    // Pages the reader studied while the run was in flight count as done:
+    // the drain skipped them via the live foreground ledger, but never
+    // recorded them on the job.
+    for (const page of remainingPages(job)) {
+      if (target.isStudied(`page:${page}`) && !job.done.includes(page)) job.done.push(page);
     }
-    if (cancelled.has(job.id)) {
+
+    // A cancel that landed while the document was loading retires the job here:
+    // stop() before enqueueAll only stops the first drain pass, so without
+    // this branch the pages would study anyway after the cancel.
+    if (isGone(job)) {
       cancelled.delete(job.id);
       job.status = 'cancelled';
       queue.remove(job.id);
@@ -373,26 +430,6 @@ export function createBackgroundStudy({ autoStudy, settings, onEvent, openText =
     cancelForLibrary(libraryId) {
       const job = queue.liveFor(libraryId);
       return job ? this.cancelJob(job.id) : false;
-    },
-
-    /**
-     * Hand a document's remaining pages to the caller (the foreground is
-     * about to open it). The active run, if any, finishes its current page
-     * and stops; the job is retired. Returns the remaining page numbers.
-     */
-    async takeoverFor(libraryId) {
-      const job = queue.liveFor(libraryId);
-      if (!job) return null;
-      takenOver.add(job.id);
-      if (job === activeJob) activeStudy?.stop();
-      for (let waited = 0; waited < 30000 && activeJob === job; waited += 120) {
-        // eslint-disable-next-line no-await-in-loop
-        await sleep(120);
-      }
-      queue.remove(job.id);
-      await persist();
-      emit({ kind: 'job-takeover', job: snapshot(job) });
-      return remainingPages(job);
     },
 
     /** Restore persisted jobs for documents still in the library, then resume. */

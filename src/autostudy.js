@@ -199,6 +199,13 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
     // The request may have outlived its attempt: the queue timed it out and
     // moved on, and the page may since have been studied by a newer one.
     if (!isCurrentAttempt(unit, token, mySession)) return null;
+    // Or the other side studied it while the model call was in flight: the
+    // background run shares the serial lane with the reader, so either one
+    // can finish a page the other already dequeued. Applying now would stack
+    // a second set of highlights on the same page.
+    if (!unit.force && studyTarget.isStudied(unit.key)) {
+      return { vocab: 0, duplicates: 0 };
+    }
 
     const result = apply(unit, items, text);
     studyTarget.markStudied(unit.key, {
