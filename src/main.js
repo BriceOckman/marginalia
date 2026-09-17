@@ -23,6 +23,7 @@ import {
   getQuiz,
   recordAttempt,
   clearQuizProgress,
+  saveQuiz,
 } from './store.js';
 import { mountPdf } from './viewer/pdf.js';
 import { mountHtml } from './viewer/html.js';
@@ -64,10 +65,11 @@ import {
 import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
-import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
+import { applyExclusions, buildUnits, unitsFromAnnotations, createFolderQuiz } from './quiz.js';
 import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
-import { createQuiz, previewQuiz, scoreAttempt } from './quiz.js';
+import { previewQuiz, scoreAttempt } from './quiz.js';
+import { planQuiz } from './quizplan.js';
 import { openSettings } from './ui/settings.js';
 import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
@@ -205,6 +207,11 @@ async function boot() {
   wireDragAndDrop();
   wireShortcuts();
   subscribe(onStoreChange);
+
+  // Quiz builds run detached in the main process; their progress and
+  // completion arrive here no matter which reading is open.
+  window.api.quiz.onProgress(onQuizJobProgress);
+  window.api.quiz.onDone(onQuizJobDone);
 }
 
 /**
@@ -412,6 +419,14 @@ function openLibraryContextMenu(x, y, entry) {
       onClick: () => app.bgStudy.cancelForLibrary(entry.id),
     });
   }
+  items.push({
+    label: noKey ? 'Generate quiz\u2026 (needs API key)' : 'Generate quiz\u2026',
+    title: noKey
+      ? 'Add an OpenRouter API key in Settings to generate quizzes.'
+      : `Build a quiz from the notes in \u201c${entry.name}\u201d without opening it.`,
+    disabled: noKey,
+    onClick: () => openQuizDialog(entry),
+  });
   showContextMenu(x, y, items);
 }
 
@@ -522,6 +537,281 @@ function openBackgroundStudyDialog(entry) {
       hint.textContent = `Couldn't load this document: ${err.message}`;
     }
   })();
+}
+
+/**
+ * The mini quiz tab: coverage picker plus question count for any reading,
+ * open or not. Confirming starts a background quiz job; a toast announces
+ * the finished quiz.
+ */
+function openQuizDialog(entry) {
+  if (!requireKey()) return;
+  const isOpen = state.doc?.libraryId === entry.id;
+
+  const st = {
+    loading: true,
+    units: [],
+    groups: [],
+    unitWord: 'page',
+    deselected: {},
+    expanded: {},
+    requested: 10,
+  };
+
+  let close;
+  let body;
+  let countInput;
+  let statusLine;
+  let buildButton;
+
+  const includedUnits = () => st.units.filter((unit) => !st.deselected[unit.key]);
+  const plan = () => planQuiz(includedUnits(), st.requested);
+
+  /** Section groups for the picker: outline sections when known, else one flat group. */
+  function dialogGroups(units, sections) {
+    if (st.unitWord !== 'page' || sections.length === 0) {
+      return [
+        {
+          id: 'all',
+          title: st.unitWord === 'page' ? 'Pages with notes' : 'Sections with notes',
+          children: units,
+        },
+      ];
+    }
+    const pageOf = (unit) => Number(String(unit.key).split(':')[1]);
+    const groups = sections
+      .map((section) => ({
+        id: section.id,
+        title: section.title,
+        children: units.filter((unit) => {
+          const page = pageOf(unit);
+          return (
+            Number.isFinite(page) &&
+            page >= (section.fromPage ?? 1) &&
+            page <= (section.toPage ?? Number.MAX_SAFE_INTEGER)
+          );
+        }),
+      }))
+      .filter((group) => group.children.length > 0);
+    const placed = new Set(groups.flatMap((group) => group.children.map((unit) => unit.key)));
+    const rest = units.filter((unit) => !placed.has(unit.key));
+    if (rest.length > 0) groups.push({ id: 'quiz:other-pages', title: 'Other pages', children: rest });
+    return groups;
+  }
+
+  function dialogGroup(group) {
+    const children = group.children;
+    const allOn = children.every((unit) => !st.deselected[unit.key]);
+    const open = Boolean(st.expanded[group.id]);
+    const head = el(
+      'div',
+      {
+        class: 'section-head',
+        onclick: () => {
+          st.expanded[group.id] = !open;
+          renderDialog();
+        },
+      },
+      el('span', { style: 'color:var(--text-faint);font-size:11px;', text: open ? '\u25be' : '\u25b8' }),
+      el('span', { class: 'section-title', text: group.title, title: group.title }),
+      el('button', {
+        class: 'link-btn',
+        text: allOn ? 'Unselect all' : 'Select all',
+        title: allOn
+          ? `Leave every ${st.unitWord} in this section out of the quiz`
+          : `Put every ${st.unitWord} in this section into the quiz`,
+        onclick: (event) => {
+          event.stopPropagation();
+          for (const unit of children) {
+            if (allOn) st.deselected[unit.key] = true;
+            else delete st.deselected[unit.key];
+          }
+          renderDialog();
+        },
+      })
+    );
+    const wrap = el('div', { class: 'section-item' }, head);
+    if (open) {
+      const countByKey = new Map(plan().allocation.map((slot) => [slot.key, slot.count]));
+      const rows = el('div', { class: 'quiz-pages' });
+      for (const unit of children) {
+        const off = Boolean(st.deselected[unit.key]);
+        const count = countByKey.get(unit.key);
+        rows.append(
+          el(
+            'div',
+            {
+              class: `quiz-page${off ? ' is-off' : ''}`,
+              title: off ? `Include this ${st.unitWord} in the quiz` : `Leave this ${st.unitWord} out of the quiz`,
+              onclick: () => {
+                if (off) delete st.deselected[unit.key];
+                else st.deselected[unit.key] = true;
+                renderDialog();
+              },
+            },
+            el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
+            el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
+            el('span', {
+              class: 'quiz-coverage-notes',
+              text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
+            }),
+            ...(count === undefined ? [] : [el('span', { class: 'quiz-coverage-count', text: `${count}Q` })])
+          )
+        );
+      }
+      wrap.append(rows);
+    }
+    return wrap;
+  }
+
+  function renderDialog() {
+    const p = plan();
+    body.replaceChildren();
+    if (st.loading) {
+      body.append(el('p', { class: 'hint', text: 'Loading notes\u2026' }));
+    } else if (st.units.length === 0) {
+      body.append(
+        el('p', {
+          class: 'hint',
+          text: 'No notes yet \u2014 highlight something or add a note first, then build a quiz.',
+        })
+      );
+    } else {
+      for (const group of st.groups) body.append(dialogGroup(group));
+    }
+
+    const included = includedUnits();
+    const plural = st.unitWord === 'page' ? 'pages' : 'sections';
+    statusLine.textContent =
+      st.units.length === 0
+        ? ''
+        : `${included.length} of ${st.units.length} ${plural} \u00b7 ${p.total} question${p.total === 1 ? '' : 's'}` +
+          (p.clamped ? ' (adjusted to fit your notes)' : '');
+    buildButton.disabled = st.loading || p.allocation.length === 0;
+  }
+
+  async function load() {
+    try {
+      if (isOpen) {
+        const sections = (await app.viewer?.getSections?.()?.catch(() => [])) ?? [];
+        st.units = buildUnits(app.viewer, sections);
+        st.unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
+        st.groups = dialogGroups(st.units, sections);
+      } else {
+        const sidecar = await window.api.readSidecar(entry.id);
+        st.units = unitsFromAnnotations(sidecar.annotations ?? []);
+        st.unitWord = sidecar.document?.docType === 'pdf' ? 'page' : 'section';
+        st.groups = dialogGroups(st.units, []);
+      }
+      if (st.groups.length > 0) st.expanded[st.groups[0].id] = true;
+    } catch (err) {
+      body.replaceChildren(el('p', { class: 'hint', text: `Could not load notes: ${err.message}` }));
+      return;
+    } finally {
+      st.loading = false;
+    }
+    renderDialog();
+  }
+
+  async function build() {
+    const spec = quizJobSpec({
+      libraryId: entry.id,
+      docTitle: entry.name,
+      units: st.units,
+      requested: st.requested,
+      deselected: st.deselected,
+    });
+    if (!spec) {
+      toast('There are no notes to build a quiz from yet.', 'error', 5000);
+      return;
+    }
+    buildButton.disabled = true;
+    try {
+      const jobId = await window.api.quiz.start(spec);
+      quizJobs.set(jobId, { libraryId: entry.id, docTitle: entry.name, fromTab: false });
+    } catch (err) {
+      toast(err.message, 'error', 8000);
+      buildButton.disabled = false;
+      return;
+    }
+    close();
+    toast(`Building a quiz for \u201c${entry.name}\u201d \u2014 we\u2019ll let you know when it\u2019s ready.`);
+  }
+
+  close = openModal(() => {
+    body = el('div', {});
+    statusLine = el('div', {
+      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:4px;',
+    });
+
+    countInput = el('input', {
+      type: 'number',
+      class: 'quiz-count',
+      min: '1',
+      value: String(st.requested),
+      style: 'width:84px;',
+      title: 'How many questions to ask',
+    });
+    let pending = null;
+    countInput.addEventListener('input', () => {
+      pending = countInput.value;
+    });
+    const commit = () => {
+      const raw = pending ?? countInput.value;
+      pending = null;
+      const n = Math.floor(Number(raw));
+      st.requested = raw !== '' && Number.isFinite(n) ? Math.max(0, n) : plan().minimum;
+      const next = plan();
+      if (next.clamped) st.requested = next.total;
+      countInput.value = String(st.requested);
+      renderDialog();
+    };
+    countInput.addEventListener('change', commit);
+    countInput.addEventListener('blur', commit);
+    countInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+      }
+    });
+
+    buildButton = el('button', {
+      class: 'btn btn-primary',
+      text: 'Generate quiz',
+      disabled: true,
+      onclick: build,
+    });
+
+    const root = el(
+      'div',
+      {},
+      el('h2', { text: `Quiz \u2014 ${entry.name}` }),
+      el('p', {
+        class: 'sub',
+        text: 'Pick what the quiz covers. It builds in the background \u2014 we\u2019ll let you know when it\u2019s ready.',
+      }),
+      body,
+      el(
+        'div',
+        { style: 'display:flex;align-items:flex-end;gap:10px;margin:8px 0 6px;' },
+        el(
+          'div',
+          {},
+          el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
+          countInput
+        )
+      ),
+      statusLine,
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: () => close() }),
+        buildButton
+      )
+    );
+    load();
+    return root;
+  });
 }
 
 /** The folders strip on the library screen. */
@@ -2076,44 +2366,100 @@ function quizPreview() {
   );
 }
 
-async function startQuizGeneration() {
-  if (!requireKey()) return;
-  const preview = quizPreview();
-  if (!preview || preview.units.length === 0) {
-    toast('There are no notes to build a quiz from yet.', 'error', 5000);
+/* ---------------- background quiz jobs ---------------- */
+
+/**
+ * Quiz builds run detached in the main process, so they keep going while the
+ * reader looks at another reading — or at none at all. This tracks the live
+ * ones: jobId -> { libraryId, docTitle, fromTab }.
+ */
+const quizJobs = new Map();
+
+/**
+ * Serializes sidecar read-modify-write cycles per reading, so two quiz jobs
+ * finishing for the same closed reading cannot clobber each other's save.
+ */
+const sidecarWriteChains = new Map();
+function chainSidecarWrite(libraryId, fn) {
+  const prev = sidecarWriteChains.get(libraryId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  sidecarWriteChains.set(libraryId, next);
+  next.finally(() => {
+    if (sidecarWriteChains.get(libraryId) === next) sidecarWriteChains.delete(libraryId);
+  });
+  return next;
+}
+
+/** The quiz object every builder produces, from units, an allocation, and plan totals. */
+function quizJobSpec({ libraryId, docTitle, units, requested, deselected }) {
+  const included = applyExclusions(units, deselected);
+  const plan = planQuiz(included, requested);
+  if (plan.allocation.length === 0) return null;
+  return {
+    libraryId,
+    docTitle,
+    units: included.map((unit) => ({
+      key: unit.key,
+      label: unit.label,
+      notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
+    })),
+    allocation: plan.allocation.map((slot) => ({ key: slot.key, label: slot.label, count: slot.count })),
+    requested: plan.requested,
+    planned: plan.total,
+    fullCoverage: plan.fullCoverage,
+  };
+}
+
+function onQuizJobProgress({ jobId, done, total, label }) {
+  if (app.quizView?.quizJobId !== jobId) return;
+  app.quizView.progress = { done, total, label };
+  render();
+}
+
+async function onQuizJobDone({ jobId, quiz, error }) {
+  const job = quizJobs.get(jobId);
+  quizJobs.delete(jobId);
+  if (!job) return;
+
+  const wasTabJob = app.quizView?.quizJobId === jobId;
+  if (wasTabJob) {
+    app.quizView = quizViewWith({ generating: false, progress: null, quizJobId: null }, app.quizView);
+  }
+
+  if (error || !quiz) {
+    toast(
+      wasTabJob
+        ? (error ?? 'The quiz could not be generated.')
+        : `Could not build the quiz for \u201c${job.docTitle}\u201d: ${error ?? 'unknown error'}`,
+      'error',
+      8000
+    );
+    render();
     return;
   }
 
-  const controller = new AbortController();
-  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null, quizAbort: controller };
-  render();
-
+  // Saving stays with the renderer: the open document's sidecar lives in
+  // memory here, so it is saved the normal way; a closed reading's sidecar
+  // is read, appended to, and written back through the main process.
   try {
-    const quiz = await createQuiz({
-      viewer: app.viewer,
-      sections: app.sections ?? [],
-      requested: app.quizView.requested ?? preview.plan.total,
-      excludedKeys: app.quizView.deselected,
-      signal: controller.signal,
-      onProgress: (progress) => {
-        app.quizView.progress = progress;
-        render();
-      },
-    });
-
-    // Stop won the race with the last request: scrap the result.
-    if (controller.signal.aborted) return;
-
-    if (!quiz) {
-      toast('There are no notes to build a quiz from yet.', 'error', 5000);
-      app.quizView = quizViewWith(
-        { mode: 'setup', requested: app.quizView.requested, answers: {} },
-        app.quizView
-      );
-      return;
+    if (state.doc?.libraryId === job.libraryId) {
+      saveQuiz(quiz);
+    } else {
+      await chainSidecarWrite(job.libraryId, async () => {
+        const sidecar = await window.api.readSidecar(job.libraryId);
+        sidecar.quizzes = [...(sidecar.quizzes ?? []), quiz];
+        await window.api.writeSidecar(job.libraryId, sidecar);
+      });
     }
+  } catch (err) {
+    toast(`The quiz for \u201c${job.docTitle}\u201d was built but could not be saved: ${err.message}`, 'error', 8000);
+    render();
+    return;
+  }
 
-    const uncovered = quiz.coverage.filter((slot) => slot.asked === 0);
+  const takeImmediately = wasTabJob && state.doc?.libraryId === job.libraryId && state.tab === 'quiz';
+  if (takeImmediately) {
+    const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
     if (uncovered.length > 0) {
       toast(
         `Quiz ready, but ${uncovered.length} part${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
@@ -2121,29 +2467,59 @@ async function startQuizGeneration() {
         'error',
         8000
       );
-    } else {
-      toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} parts.`);
     }
-
     app.quizView = quizViewWith({ mode: 'taking', quizId: quiz.id, index: 0, answers: {} }, app.quizView);
-  } catch (err) {
-    // A stop returns to setup on its own; there is nothing to report.
-    if (controller.signal.aborted || err?.name === 'AbortError') return;
-    toast(err.message, 'error', 8000);
-    app.quizView = quizViewWith(
-      { mode: 'setup', requested: app.quizView.requested, answers: {} },
-      app.quizView
-    );
-  } finally {
-    render();
+  } else {
+    toast(`Quiz for \u201c${job.docTitle}\u201d built \u2014 ${quiz.questions.length} questions.`);
   }
+  render();
 }
 
-/** Stop building the current quiz immediately and scrap it. */
-function stopQuizGeneration() {
-  const controller = app.quizView.quizAbort;
-  if (!controller || controller.signal.aborted || !app.quizView.generating) return;
-  controller.abort();
+/**
+ * Start a quiz build for the open reading as a background job: it keeps
+ * going even if the reader navigates away mid-build.
+ */
+async function startQuizGeneration() {
+  if (!requireKey()) return;
+  const preview = quizPreview();
+  if (!preview || preview.units.length === 0) {
+    toast('There are no notes to build a quiz from yet.', 'error', 5000);
+    return;
+  }
+  const spec = quizJobSpec({
+    libraryId: state.doc.libraryId,
+    docTitle: state.doc.name,
+    units: preview.units,
+    requested: app.quizView.requested ?? preview.plan.total,
+    deselected: app.quizView.deselected,
+  });
+  if (!spec) {
+    toast('There are no notes to build a quiz from yet.', 'error', 5000);
+    return;
+  }
+
+  let jobId;
+  try {
+    jobId = await window.api.quiz.start(spec);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+    return;
+  }
+  quizJobs.set(jobId, { libraryId: spec.libraryId, docTitle: spec.docTitle, fromTab: true });
+  app.quizView = { ...app.quizView, mode: 'setup', generating: true, progress: null, quizJobId: jobId };
+  render();
+}
+
+/** Stop the in-tab quiz build; the partial quiz is scrapped. */
+async function stopQuizGeneration() {
+  const jobId = app.quizView.quizJobId;
+  if (!jobId || !app.quizView.generating) return;
+  quizJobs.delete(jobId);
+  try {
+    await window.api.quiz.cancel(jobId);
+  } catch {
+    /* the job is already gone */
+  }
   app.quizView = quizViewWith(
     { mode: 'setup', requested: app.quizView.requested, answers: {} },
     app.quizView
