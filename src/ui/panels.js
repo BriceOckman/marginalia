@@ -481,12 +481,6 @@ export function renderCards(host, app) {
       text: '+ New card',
       title: 'Create a blank card (⌘N)',
       onclick: () => app.newCard(),
-    }),
-    el('button', {
-      class: 'btn',
-      text: 'Export to Anki',
-      disabled: all.length === 0,
-      onclick: () => app.exportAnki(),
     })
   );
   host.append(header);
