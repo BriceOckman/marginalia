@@ -51,6 +51,7 @@ import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/pa
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
 import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
+import { HIGHLIGHT_TYPES, DEFAULT_TYPE, colorForType, typeOf, typePatch, customTypesUsed } from './hltypes.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -194,18 +195,23 @@ async function boot() {
   subscribe(onStoreChange);
 }
 
+/**
+ * The selection toolbar offers types, not colors: highlighting something is
+ * saying what it is, and the color follows from that. Keys 1-3 are the same
+ * three, in the same order.
+ */
 function renderSwatches() {
   dom.swatches.replaceChildren();
-  for (const color of app.settings.highlightColors ?? ['yellow']) {
+  HIGHLIGHT_TYPES.forEach((type, index) => {
     const swatch = el('button', {
       class: 'swatch',
-      'data-color': color,
-      title: `Highlight ${color}`,
-      onclick: () => commitHighlight(color),
+      'data-color': type.color,
+      'data-type': type.label,
+      title: `${type.label} — ${type.hint} (${index + 1})`,
+      onclick: () => commitHighlight(type.label),
     });
-    swatch.style.background = `var(--hl-${color}-solid)`;
     dom.swatches.append(swatch);
-  }
+  });
 }
 
 /** The library screen: every document that has been imported, newest-opened first. */
@@ -1061,12 +1067,11 @@ function wireShortcuts() {
       changeZoom(-0.15);
     } else if (event.key === 'Escape') {
       hideToolbar();
-    } else if (!meta && app.pendingSelection && /^[1-5]$/.test(event.key)) {
-      const colors = app.settings.highlightColors ?? [];
-      const color = colors[Number(event.key) - 1];
-      if (color) {
+    } else if (!meta && app.pendingSelection && /^[1-9]$/.test(event.key)) {
+      const type = HIGHLIGHT_TYPES[Number(event.key) - 1];
+      if (type) {
         event.preventDefault();
-        commitHighlight(color);
+        commitHighlight(type.label);
       }
     }
   });
@@ -1498,13 +1503,19 @@ function clearSelection() {
   hideToolbar();
 }
 
-function commitHighlight(color, extra = {}) {
+/**
+ * Make a highlight of `type`. The type decides the color and rides along as
+ * the highlight's one tag, so what it is and what it looks like can never
+ * drift apart.
+ */
+function commitHighlight(type = DEFAULT_TYPE, extra = {}) {
   const pending = app.pendingSelection;
   if (!pending) return null;
   const annotation = addAnnotation({
     scope: pending.scope,
     selector: pending.selector,
-    color,
+    color: colorForType(type) ?? colorForType(DEFAULT_TYPE),
+    tags: type ? [type] : [],
     pageLabel: app.viewer.labelFor(pending.scope),
     ...extra,
   });
@@ -1517,15 +1528,13 @@ dom.toolbar?.addEventListener('click', async (event) => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (!action) return;
 
-  const defaultColor = app.settings.highlightColors?.[0] ?? 'yellow';
-
   if (action === 'note' && state.notesOpen) {
     // The sheet is open: the passage belongs in it, and nothing is painted on
     // the document — a quote in the sheet is a note, not a highlight.
     insertSelectionAsQuote(app);
     hideToolbar();
   } else if (action === 'note') {
-    const annotation = commitHighlight(defaultColor);
+    const annotation = commitHighlight(DEFAULT_TYPE);
     if (annotation) {
       state.activeAnnotationId = annotation.id;
       state.tab = 'highlights';
@@ -1535,10 +1544,10 @@ dom.toolbar?.addEventListener('click', async (event) => {
       }, 60);
     }
   } else if (action === 'card') {
-    const annotation = commitHighlight(defaultColor);
+    const annotation = commitHighlight(DEFAULT_TYPE);
     if (annotation) await createCardFromAnnotation(annotation.id);
   } else if (action === 'explain') {
-    const annotation = commitHighlight(defaultColor);
+    const annotation = commitHighlight(DEFAULT_TYPE);
     if (annotation) await askAbout(annotation.id);
   }
 });
@@ -1576,10 +1585,16 @@ function onHighlightClick(id, at) {
 
   const card = (state.sidecar?.flashcards ?? []).find((item) => item.annotationId === id) ?? null;
   openHighlightMenu(annotation, at, {
-    colors: app.settings.highlightColors ?? ['yellow'],
+    types: [
+      ...HIGHLIGHT_TYPES.map((type) => type.label),
+      ...customTypesUsed(state.sidecar?.annotations ?? []),
+    ].filter((label, index, all) => all.indexOf(label) === index),
+    current: typeOf(annotation),
     card,
-    onColor: (color) => {
-      updateAnnotation(id, { color });
+    onType: (type) => {
+      // The type is the color, so changing one changes the other.
+      updateAnnotation(id, typePatch(annotation.tags, type));
+      app.highlighter?.repaint();
     },
     onCard: () => createCardFromAnnotation(id),
     onOpenCard: (linked) => focusCard(linked.id),

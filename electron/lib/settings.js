@@ -10,7 +10,6 @@ const DEFAULTS = {
   maxContextChars: 120000,
   requestTimeoutMs: 120000,
   reasoningEffort: 'none',
-  highlightColors: ['yellow', 'green', 'blue', 'pink', 'purple'],
   // The width of the pane on the right of the reader, in px. The renderer
   // clamps it to the window it actually has; this is only what was last set.
   paneWidth: 420,
@@ -72,7 +71,6 @@ export function getSettings() {
     maxContextChars: s.maxContextChars,
     requestTimeoutMs: s.requestTimeoutMs,
     reasoningEffort: s.reasoningEffort,
-    highlightColors: s.highlightColors,
     paneWidth: s.paneWidth,
     hasApiKey: Boolean(key),
     apiKeyHint: key ? `…${key.slice(-4)}` : null,
@@ -84,7 +82,7 @@ export function setSettings(patch = {}) {
   const current = rawSettings();
   const next = { ...current };
 
-  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'highlightColors', 'paneWidth']) {
+  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'paneWidth']) {
     if (patch[field] !== undefined) next[field] = patch[field];
   }
 

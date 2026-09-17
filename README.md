@@ -66,8 +66,8 @@ the first time.
 
 ### Annotations
 
-Select any text to get a toolbar: five highlight colors, **Note**, **Card**, and **Explain**.
-Number keys `1`–`5` apply the colors directly.
+Select any text to get a toolbar: the three highlight types, **Note**, **Card**, and **Explain**.
+Number keys `1`–`3` apply the types directly. A type is a color — see *What a highlight is* below.
 
 Highlights are stored as character offsets **plus** a text-quote selector — the exact text with
 about 48 characters of context on each side. On reopening, the app first checks whether the
@@ -353,27 +353,35 @@ was the problem, and the retry is only kept if it is better on every count than 
 The phrase list, the substance check and the length check are plain functions in
 `electron/lib/cardtext.js`, so they are unit-tested instead of hoped for.
 
-#### Labelling a highlight
+#### What a highlight is — and what color it is
 
-Every word on a highlight is a chip you can click, **auto-study's included**. A vocabulary
-highlight arrives labelled *vocab* and with the kind it was found as (*person*); clicking either
-opens the picker, where you can change it to something else or remove it outright. The chip at the
-end of the row adds another, so a highlight can carry as many labels as you want — *exam*,
-*quote*, *ask in class* — or none at all.
+A highlight has **one type**, and the type is the color. There is nothing to remember about what
+yellow meant three weeks ago:
 
-The picker offers auto-study's own vocabulary as one click each, then the words you have already
-used in this reading, most used first, so a label typed once is never typed twice. A label the
-highlight already carries isn't offered again. The only thing that is never a label, and never
-shown, is how the highlight was made.
+| Type | Color | For |
+| --- | --- | --- |
+| **vocab** | green | a term worth learning — what auto-study marks |
+| **key point** | yellow | the claim the passage rests on |
+| **quote** | purple | words worth keeping verbatim |
+| *your own* | pink | anything you name: *ask in class*, *exam*, *disagree* |
 
-Removing *vocab* genuinely un-marks the term: that tag is what auto-study reads to know a term is
-already covered, so a later **Study again** may highlight and card it afresh. That is the point —
-removal is how you tell it the model got one wrong.
+Highlighting is choosing a type: the selection toolbar offers the three, keys `1`–`3` are the same
+three in the same order, and the **Note**, **Card** and **Explain** buttons make a *key point*.
+Clicking a highlight offers the same list, plus the types you have named yourself in this reading,
+so changing one is a click — and because the type is the color, **the passage repaints**. A
+highlight that stops being vocabulary stops being green.
 
-A highlight and the card it produced are labelled **independently** — they are about the same
-term, but you may well want to sort your reading by one thing and your deck by another.
+The chip on the Highlights tab shows the type in its own color and opens the same picker; an
+untyped highlight shows a quiet **+ type** instead. Removing a type leaves the highlight painted
+as it was, so a page never goes colorless underneath you.
 
-#### Labelling a card
+One consequence worth knowing: *vocab* is also what auto-study reads to know a term is already
+covered, so retyping a vocabulary highlight as something else — or removing its type — lets a
+later **Study again** propose that term afresh. That is the point. Auto-study's own record of how
+it found the passage is kept either way, and the card it wrote is untouched: a card's label is
+separate, and has its own four kinds.
+
+#### Labelling a card#### Labelling a card
 
 Auto-study tags every card it writes with what the term is — *person*, *event*, *document*,
 *term* — and that word shows as a small chip on the card. A card you made yourself can carry one
@@ -609,7 +617,7 @@ so it returns at full width on a larger screen.
 | `←` / `→` | Widen / narrow the panel (with the divider focused) |
 | `⌘,` | Settings |
 | `⌘+` / `⌘-` | Zoom |
-| `1`–`5` | Highlight the selection in that color |
+| `1`–`3` | Highlight the selection as vocab / key point / quote |
 | `Esc` | Dismiss the selection toolbar |
 | `⌘↵` | Commit a card edit |
 

@@ -783,13 +783,9 @@ button.tag {
 
 .hl-menu-colors {
   display: flex;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px;
   padding: 3px 4px 5px;
-}
-
-.hl-menu .swatch.is-current {
-  outline: 2px solid var(--accent);
-  outline-offset: 1.5px;
 }
 
 .hl-menu-sep {
@@ -1741,17 +1737,108 @@ select:focus {
   gap: 3px;
 }
 
+/* A type to highlight as: the dot is the color the passage will take. */
 .swatch {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(0, 0, 0, 0.12);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  padding: 4px 8px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
   cursor: pointer;
-  padding: 0;
+}
+
+.swatch::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 12%);
+  background: var(--hl-yellow-solid);
+}
+
+.swatch[data-color='green']::before { background: var(--hl-green-solid); }
+.swatch[data-color='yellow']::before { background: var(--hl-yellow-solid); }
+.swatch[data-color='purple']::before { background: var(--hl-purple-solid); }
+.swatch[data-color='pink']::before { background: var(--hl-pink-solid); }
+
+.swatch[data-type]::after {
+  content: attr(data-type);
 }
 
 .swatch:hover {
-  transform: scale(1.14);
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+
+/*
+ * What a highlight is, shown in its own color: on the highlight's row in the
+ * Highlights tab, in the menu that opens when one is clicked, and in the
+ * picker. The type IS the color, so the chip never needs a legend.
+ */
+.hl-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hl-type::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 12%);
+  background: transparent;
+}
+
+.hl-type[data-color='green']::before { background: var(--hl-green-solid); }
+.hl-type[data-color='yellow']::before { background: var(--hl-yellow-solid); }
+.hl-type[data-color='purple']::before { background: var(--hl-purple-solid); }
+.hl-type[data-color='pink']::before { background: var(--hl-pink-solid); }
+
+.hl-type[data-color='green'] { border-color: var(--hl-green-solid); }
+.hl-type[data-color='yellow'] { border-color: var(--hl-yellow-solid); }
+.hl-type[data-color='purple'] { border-color: var(--hl-purple-solid); }
+.hl-type[data-color='pink'] { border-color: var(--hl-pink-solid); }
+
+.hl-type:hover {
+  color: var(--text);
+}
+
+/* A highlight with no type yet asks, quietly, for one. */
+.hl-type.is-unset {
+  border-style: dashed;
+  text-transform: none;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.hl-type.is-unset::before {
+  display: none;
+}
+
+.hl-type.is-current {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .divider {

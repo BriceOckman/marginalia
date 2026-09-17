@@ -8,6 +8,7 @@
  */
 import { el } from '../util.js';
 import { KNOWN_LABELS, MAX_LABEL_LENGTH, isKnownLabel, normalizeLabel } from '../cardlabel.js';
+import { colorForType } from '../hltypes.js';
 
 let menu = null;
 
@@ -38,9 +39,15 @@ export function isLabelMenuOpen() {
  *                       already used in this reading, so a label typed once is
  *                       never typed twice. Empty hides the row.
  * @param opts.placeholder
+ * @param opts.swatch    true on a highlight, where each choice paints in its
+ *                       own color and the chip shows that color
  * @param onPick         (label) => void — '' clears the label
  */
-export function openLabelMenu(anchor, { current = null, quick = KNOWN_LABELS, placeholder = 'or your own…' }, onPick) {
+export function openLabelMenu(
+  anchor,
+  { current = null, quick = KNOWN_LABELS, placeholder = 'or your own…', swatch = false },
+  onPick
+) {
   closeLabelMenu();
 
   const choose = (value) => {
@@ -54,8 +61,11 @@ export function openLabelMenu(anchor, { current = null, quick = KNOWN_LABELS, pl
         { class: 'label-menu-kinds' },
         quick.map((label) =>
           el('button', {
-            class: `card-kind ${isKnownLabel(label) ? `is-${label}` : 'is-own'}${label === current ? ' is-current' : ''}`,
+            class: swatch
+              ? `hl-type${label === current ? ' is-current' : ''}`
+              : `card-kind ${isKnownLabel(label) ? `is-${label}` : 'is-own'}${label === current ? ' is-current' : ''}`,
             type: 'button',
+            ...(swatch ? { 'data-color': colorForType(label) } : {}),
             text: label,
             onclick: () => choose(label === current ? '' : label),
           })
@@ -91,7 +101,7 @@ export function openLabelMenu(anchor, { current = null, quick = KNOWN_LABELS, pl
       ? el('button', {
           class: 'link-btn label-menu-clear',
           type: 'button',
-          text: 'Remove label',
+          text: swatch ? 'Remove type' : 'Remove label',
           onclick: () => choose(''),
         })
       : null

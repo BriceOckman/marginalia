@@ -1434,77 +1434,76 @@ async function runNoteEditor(viewer) {
   check('and leaves the saved note alone', store.getAnnotation('hl_note')?.note === 'the kindling is slow work');
 
   // Labelling the highlight itself, the same way a card is labelled.
-  await runHighlightLabels(host, app);
+  await runHighlightTypes(host, app);
 
   host.remove();
 }
 
 /**
- * A highlight's labels: auto-study's words and the reader's, all of them
- * chips that can be changed or taken off.
+ * What a highlight is, and therefore what color it is: one type, chosen from
+ * the three the app knows or named by the reader, and changing it repaints
+ * the passage.
  */
-async function runHighlightLabels(host, app) {
-  const { highlightLabels } = await import('../../src/cardlabel.js');
+async function runHighlightTypes(host, app) {
+  const { typeOf } = await import('../../src/hltypes.js');
   const { isLabelMenuOpen } = await import('../../src/ui/labelmenu.js');
   const store = await import('../../src/store.js');
 
-  // An auto-study vocabulary highlight, so there is something to edit.
+  // An auto-study vocabulary highlight: green, and typed "vocab".
   const annotation = state.sidecar.annotations[0];
   annotation.tags = ['vocab', 'person', 'auto'];
+  annotation.color = 'green';
   app.render();
 
-  const chips = () => [...host.querySelectorAll('.anno .card-kind-btn')].map((node) => node.textContent);
-  const chipNamed = (text) => [...host.querySelectorAll('.anno .card-kind-btn')].find((node) => node.textContent === text);
-  const tagsNow = () => store.getAnnotation(annotation.id).tags;
+  const chip = () => host.querySelector('.anno .hl-type');
+  const saved = () => store.getAnnotation(annotation.id);
 
-  check('auto-study’s words are chips, with one to add another', chips().join(',') === 'vocab,person,+', {
-    chips: chips(),
+  check('the highlight shows its type', chip()?.textContent === 'vocab', { chip: chip()?.textContent });
+  check('painted the type\u2019s own color', chip()?.dataset.color === 'green', { color: chip()?.dataset.color });
+
+  chip().click();
+  check('clicking it opens the picker', isLabelMenuOpen());
+  const offered = [...document.querySelectorAll('.label-menu-kinds .hl-type')].map((node) => node.textContent);
+  check('which offers the three the app knows', offered.join(',') === 'vocab,key point,quote', { offered });
+  check(
+    'each carrying the color it paints in',
+    [...document.querySelectorAll('.label-menu-kinds .hl-type')].map((node) => node.dataset.color).join(',') ===
+      'green,yellow,purple'
+  );
+
+  // Changing the type repaints the highlight.
+  [...document.querySelectorAll('.label-menu-kinds .hl-type')].find((node) => node.textContent === 'quote').click();
+  check('choosing another type changes the type', typeOf(saved()) === 'quote', { tags: saved().tags });
+  check('and repaints the highlight to match', saved().color === 'purple', { color: saved().color });
+  check(
+    'a highlight has one type, not a row of them',
+    saved().tags.filter((tag) => tag === 'vocab' || tag === 'quote').length === 1,
+    { tags: saved().tags }
+  );
+  check('auto-study\u2019s own record of the passage survives', saved().tags.includes('person') && saved().tags.includes('auto'), {
+    tags: saved().tags,
   });
+  check('and it no longer counts the term as covered', !saved().tags.includes('vocab'));
 
-  // Changing one auto-study chose.
-  chipNamed('person').click();
-  check('clicking a chip opens the picker', isLabelMenuOpen());
-  [...document.querySelectorAll('.label-menu-kinds .card-kind')].find((node) => node.textContent === 'event').click();
-  check('an auto-study label can be changed', tagsNow().join(',') === 'auto,vocab,event', { tags: tagsNow() });
-  check('and keeps its place in the row', chips().join(',') === 'vocab,event,+', { chips: chips() });
+  // A type of the reader's own paints in the one color kept for them.
+  chip().click();
+  const input = document.querySelector('.label-menu-input');
+  input.value = 'Ask in class';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  check('a type you name yourself is stored, folded to lower case', typeOf(saved()) === 'ask in class', {
+    tags: saved().tags,
+  });
+  check('and paints in the color kept for your own', saved().color === 'pink', { color: saved().color });
 
-  // Taking "vocab" off, which is the thing that could not be done before.
-  chipNamed('vocab').click();
+  // It is then one click away the next time.
+  chip().click();
+  const again = [...document.querySelectorAll('.label-menu-kinds .hl-type')].map((node) => node.textContent);
+  check('a type you have used is offered back', again.includes('ask in class'), { again });
+
   document.querySelector('.label-menu-clear').click();
-  check('the vocab label can be removed', !tagsNow().includes('vocab'), { tags: tagsNow() });
-  check('the rest of the highlight is untouched', tagsNow().join(',') === 'auto,event', { tags: tagsNow() });
-  check('and auto-study no longer counts the term as covered', !tagsNow().includes('vocab'));
-
-  // Adding words of the reader's own, as many as they like.
-  chipNamed('+').click();
-  let input = document.querySelector('.label-menu-input');
-  input.value = 'Exam';
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  chipNamed('+').click();
-  input = document.querySelector('.label-menu-input');
-  input.value = 'ask in class';
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  check('a highlight can carry several labels', highlightLabels(store.getAnnotation(annotation.id)).join(',') === 'event,exam,ask in class', {
-    tags: tagsNow(),
-  });
-
-  // A word used once is a click from then on, and vocab can be put back.
-  chipNamed('+').click();
-  const quick = [...document.querySelectorAll('.label-menu-kinds .card-kind')].map((node) => node.textContent);
-  check('vocab is offered back after being removed', quick.includes('vocab'), { quick });
-  check('a label the highlight already carries is not offered again', !quick.includes('exam'), { quick });
-  quick.includes('vocab') && [...document.querySelectorAll('.label-menu-kinds .card-kind')].find((node) => node.textContent === 'vocab').click();
-  check('putting vocab back works like any other label', tagsNow().includes('vocab'), { tags: tagsNow() });
-
-  // Strip it down to nothing at all.
-  for (const label of highlightLabels(store.getAnnotation(annotation.id))) {
-    chipNamed(label).click();
-    document.querySelector('.label-menu-clear').click();
-  }
-  check('a highlight can end up with no labels at all', highlightLabels(store.getAnnotation(annotation.id)).length === 0, {
-    tags: tagsNow(),
-  });
-  check('and offers to be labelled again', chips().join(',') === '+ label', { chips: chips() });
+  check('the type can be removed', typeOf(saved()) === null, { tags: saved().tags });
+  check('the highlight then offers to be typed again', chip()?.textContent === '+ type', { chip: chip()?.textContent });
+  check('and stays painted as it was', saved().color === 'pink', { color: saved().color });
 }
 
 /**
@@ -2112,16 +2111,21 @@ async function runInteractions(viewer, index, second) {
   const card = state.sidecar.flashcards[0];
   const events = [];
   const menu = openHighlightMenu(annotation, { x: 300, y: 200 }, {
-    colors: ['yellow', 'green', 'blue', 'pink', 'purple'],
+    types: ['vocab', 'key point', 'quote', 'ask in class'],
+    current: 'vocab',
     card,
-    onColor: (color) => events.push(`color:${color}`),
+    onType: (type) => events.push(`type:${type}`),
     onCard: () => events.push('card'),
     onOpenCard: (linked) => events.push(`open:${linked.id}`),
     onNote: () => events.push('note'),
     onDelete: () => events.push('delete'),
   });
-  check('the menu offers every color with the current one marked',
-    menu.querySelectorAll('.swatch').length === 5 && menu.querySelector('.swatch.is-current')?.dataset.color === 'green');
+  check('the menu offers the types with the current one marked',
+    menu.querySelectorAll('.hl-type').length === 4 && menu.querySelector('.hl-type.is-current')?.textContent === 'vocab', {
+      types: [...menu.querySelectorAll('.hl-type')].map((node) => node.textContent),
+    });
+  check('each type carries the color it paints in',
+    [...menu.querySelectorAll('.hl-type')].map((node) => node.dataset.color).join(',') === 'green,yellow,purple,pink');
   check('a highlight that already has a card says so instead of offering to make one',
     Boolean(menu.querySelector('[data-action="open-card"]')) && !menu.querySelector('[data-action="card"]') &&
       menu.textContent.includes('Already a card'));
@@ -2129,10 +2133,10 @@ async function runInteractions(viewer, index, second) {
   const box = menu.getBoundingClientRect();
   check('the menu is placed beside the click, on screen', box.left >= 0 && box.right <= window.innerWidth && box.top >= 200);
 
-  menu.querySelector('.swatch[data-color="blue"]').click();
-  check('choosing a color reports it and closes the menu', events.at(-1) === 'color:blue' && !isHighlightMenuOpen());
+  [...menu.querySelectorAll('.hl-type')].find((node) => node.textContent === 'quote').click();
+  check('choosing a type reports it and closes the menu', events.at(-1) === 'type:quote' && !isHighlightMenuOpen());
 
-  const menu2 = openHighlightMenu({ ...annotation, note: 'x' }, { x: 10, y: 10 }, { colors: ['yellow'], card: null, onCard: () => events.push('card') });
+  const menu2 = openHighlightMenu({ ...annotation, note: 'x' }, { x: 10, y: 10 }, { types: ['key point'], card: null, onCard: () => events.push('card') });
   check('a highlight without a card offers to create one', Boolean(menu2.querySelector('[data-action="card"]')) &&
     menu2.querySelector('[data-action="note"]')?.textContent.includes('Open note'));
   menu2.querySelector('[data-action="card"]').click();

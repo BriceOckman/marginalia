@@ -4,6 +4,7 @@
  * by this module, so at most one of each is ever on screen.
  */
 import { el } from '../util.js';
+import { colorForType } from '../hltypes.js';
 
 let menu = null;
 let tip = null;
@@ -35,27 +36,30 @@ function onKey(event) {
 /**
  * @param annotation   the clicked highlight
  * @param at           { x, y } client coordinates
- * @param opts.colors  the palette
+ * @param opts.types   the types offered, the first three being the app's own
+ * @param opts.current the highlight's type right now, or null
  * @param opts.card    the flashcard linked to this highlight, if any
  * @param opts.onColor(color) / onCard() / onOpenCard(card) / onNote() / onDelete()
  */
-export function openHighlightMenu(annotation, at, { colors, card, onColor, onCard, onOpenCard, onNote, onDelete }) {
+export function openHighlightMenu(annotation, at, { types = [], current = null, card, onType, onCard, onOpenCard, onNote, onDelete }) {
   closeHighlightMenu();
 
+  // The type is the color: this row says what the highlight is, and picking
+  // another repaints it.
   const swatches = el(
     'div',
-    { class: 'hl-menu-colors', role: 'group', 'aria-label': 'Change color' },
-    colors.map((color) => {
+    { class: 'hl-menu-colors', role: 'group', 'aria-label': 'What this highlight is' },
+    types.map((type) => {
       const swatch = el('button', {
-        class: `swatch${color === annotation.color ? ' is-current' : ''}`,
-        'data-color': color,
-        title: color === annotation.color ? `${color} (current)` : `Change to ${color}`,
+        class: `hl-type${type === current ? ' is-current' : ''}`,
+        'data-color': colorForType(type),
+        text: type,
+        title: type === current ? `${type} (current)` : `Make this a ${type} highlight`,
         onclick: () => {
           closeHighlightMenu();
-          if (color !== annotation.color) onColor?.(color);
+          if (type !== current) onType?.(type);
         },
       });
-      swatch.style.background = `var(--hl-${color}-solid)`;
       return swatch;
     })
   );

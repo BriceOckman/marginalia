@@ -8,11 +8,6 @@ import {
   normalizeLabel,
   labelOf,
   withLabel,
-  highlightLabels,
-  withHighlightLabels,
-  replaceHighlightLabel,
-  addHighlightLabel,
-  suggestLabels,
 } from '../src/cardlabel.js';
 import { mergeLocally, assembleDeck, labelForGroup } from '../src/consolidate.js';
 
@@ -109,93 +104,4 @@ test('a card that merges with nothing keeps its own label in the deck', () => {
 test('a group whose cards are all unlabelled merges without inventing one', () => {
   assert.equal(labelForGroup([{ tags: ['auto'] }, { tags: [] }]), null);
   assert.equal(labelForGroup([]), null);
-});
-
-/* ------------------------------------------------------------------ */
-/* The same idea on a highlight, where there can be several            */
-/* ------------------------------------------------------------------ */
-
-test('every word on a highlight is a label, except how it was made', () => {
-  assert.deepEqual(highlightLabels({ tags: ['vocab', 'person', 'auto'] }), ['vocab', 'person']);
-  assert.deepEqual(highlightLabels({ tags: ['vocab', 'person', 'auto', 'exam'] }), ['vocab', 'person', 'exam']);
-  assert.deepEqual(highlightLabels({ tags: ['ask in class'] }), ['ask in class']);
-  assert.deepEqual(highlightLabels({ tags: ['auto'] }), [], '"auto" says where it came from, not what it is');
-  assert.deepEqual(highlightLabels({ tags: [] }), []);
-  assert.deepEqual(highlightLabels(null), []);
-});
-
-test('auto-study’s own words can be changed like any other', () => {
-  const tags = ['vocab', 'person', 'auto'];
-  assert.deepEqual(replaceHighlightLabel(tags, 'person', 'event'), ['auto', 'vocab', 'event']);
-  assert.deepEqual(replaceHighlightLabel(tags, 'vocab', 'exam'), ['auto', 'exam', 'person']);
-});
-
-test('and taken off, which is what an empty replacement means', () => {
-  const tags = ['vocab', 'person', 'auto'];
-  assert.deepEqual(replaceHighlightLabel(tags, 'vocab', ''), ['auto', 'person']);
-  assert.deepEqual(replaceHighlightLabel(replaceHighlightLabel(tags, 'vocab', ''), 'person', ''), ['auto']);
-  assert.deepEqual(highlightLabels({ tags: ['auto'] }), [], 'a highlight can end up with no labels at all');
-});
-
-test('a label keeps its place in the row when it is changed', () => {
-  const tags = ['vocab', 'person', 'auto', 'exam'];
-  assert.deepEqual(replaceHighlightLabel(tags, 'person', 'document'), ['auto', 'vocab', 'document', 'exam']);
-});
-
-test('replacing a label the highlight does not carry adds it', () => {
-  assert.deepEqual(replaceHighlightLabel(['auto', 'vocab'], 'nonsense', 'exam'), ['auto', 'vocab', 'exam']);
-});
-
-test('a highlight can carry several labels, and never the same one twice', () => {
-  let tags = ['vocab', 'person', 'auto'];
-  tags = addHighlightLabel(tags, 'Exam');
-  tags = addHighlightLabel(tags, 'ask in class');
-  assert.deepEqual(highlightLabels({ tags }), ['vocab', 'person', 'exam', 'ask in class']);
-  assert.deepEqual(addHighlightLabel(tags, 'exam'), tags, 'adding one it already has changes nothing');
-  assert.deepEqual(addHighlightLabel(tags, '   '), tags, 'and neither does adding nothing');
-});
-
-test('withHighlightLabels keeps how the highlight was made and nothing else', () => {
-  assert.deepEqual(withHighlightLabels(['vocab', 'person', 'auto'], ['exam']), ['auto', 'exam']);
-  assert.deepEqual(withHighlightLabels(['auto'], []), ['auto']);
-  assert.deepEqual(withHighlightLabels(undefined, ['Exam', 'exam']), ['exam'], 'duplicates fold together');
-});
-
-test('removing the vocab chip really does leave the term uncovered', () => {
-  // Auto-study reads the "vocab" tag to know a term is already covered, so a
-  // highlight stripped of it is one auto-study may find again — which is what
-  // removing it is for.
-  const stripped = replaceHighlightLabel(['vocab', 'term', 'auto'], 'vocab', '');
-  assert.ok(!stripped.includes('vocab'));
-});
-
-test('a highlight and the card it made are labelled independently', () => {
-  const annotationTags = addHighlightLabel(['vocab', 'person', 'auto'], 'exam');
-  const cardTags = withLabel(['vocab', 'person', 'auto'], 'event');
-  assert.deepEqual(highlightLabels({ tags: annotationTags }), ['vocab', 'person', 'exam']);
-  assert.equal(labelOf({ tags: cardTags }), 'event', 'the card is untouched by the highlight');
-});
-
-test('the words the reader has used are offered back, most used first', () => {
-  const used = suggestLabels([
-    { tags: ['vocab', 'person', 'auto'] },
-    { tags: ['exam'] },
-    { tags: ['exam'] },
-    { tags: ['ask in class'] },
-    { tags: ['exam'] },
-    { tags: ['ask in class'] },
-    { tags: [] },
-  ]);
-  assert.deepEqual(used, ['exam', 'ask in class']);
-});
-
-test('the suggestions leave out what is always offered, and cap the list', () => {
-  const many = Array.from({ length: 9 }, (_, n) => ({ tags: [`label ${n}`] }));
-  assert.equal(suggestLabels(many).length, 6);
-  assert.deepEqual(
-    suggestLabels([{ tags: ['person'] }, { tags: ['term'] }, { tags: ['vocab'] }]),
-    [],
-    'auto-study’s vocabulary is offered on its own'
-  );
-  assert.deepEqual(suggestLabels([]), []);
 });
