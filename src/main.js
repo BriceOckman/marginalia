@@ -34,6 +34,7 @@ import { mountHtml } from './viewer/html.js';
 import { createHighlighter } from './highlights.js';
 import { buildTermIndex, highlightTerm, pickHoverWinner } from './terms.js';
 import { applyDraftedBack } from './carddraft.js';
+import { reviewQueue } from './cardreview.js';
 import { createDuplicateIndex } from './dedupe.js';
 import {
   openHighlightMenu,
@@ -134,6 +135,9 @@ const app = {
   focusCard,
   createCardFromAnnotation,
   newCard,
+  startCardReview,
+  exitCardReview,
+  reviewDecide,
   cardSearch: '',
   /** Known terms (see terms.js): the open reading's cards plus its folders' cards. */
   terms: [],
@@ -2573,6 +2577,53 @@ function newCard() {
     node?.scrollIntoView({ block: 'center' });
     node?.querySelector('.card-text')?.focus();
   });
+}
+
+/* ---------------- card triage ("tinder" review) ---------------- */
+
+/**
+ * Walk every card in the open reading, newest first: keep the ones worth
+ * studying, discard the rest. Discarding removes the card and its linked
+ * highlight — the reading keeps everything the review never touched.
+ */
+function startCardReview() {
+  if (!state.sidecar) return;
+  const ids = reviewQueue(state.sidecar.flashcards);
+  if (ids.length === 0) {
+    toast('No cards to review yet.');
+    return;
+  }
+  app.cardReview = { ids, index: 0, kept: 0, discarded: 0, flipped: false };
+  state.tab = 'cards';
+  app.cardSearch = '';
+  render();
+}
+
+function exitCardReview() {
+  app.cardReview = null;
+  render();
+}
+
+/** Apply one triage decision, then show the next card. */
+function reviewDecide(keep) {
+  const review = app.cardReview;
+  if (!review || !state.sidecar) return;
+  const id = review.ids[review.index];
+  const card = state.sidecar.flashcards.find((item) => item.id === id);
+  if (card) {
+    if (keep) {
+      review.kept += 1;
+    } else {
+      // The highlight goes with the card: a discarded card's passage was
+      // judged not worth studying either.
+      if (card.annotationId) removeAnnotation(card.annotationId);
+      removeFlashcard(id);
+      review.discarded += 1;
+    }
+  }
+  review.index += 1;
+  review.flipped = false;
+  render();
 }
 
 async function draftCardBack(card) {
