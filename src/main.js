@@ -1155,7 +1155,7 @@ async function openEntry(libraryId) {
   app.highlighter = null;
   app.sections = [];
   app.activeConversationKey = null;
-  app.quizView = { mode: 'setup', requested: null, answers: {} };
+  app.quizView = quizViewWith({ mode: 'setup', requested: null, answers: {} });
   app.cardSearch = '';
   app.terms = [];
   app.folderCards = [];
@@ -2050,9 +2050,27 @@ async function goToSection(section) {
 
 /* ---------------- quiz ---------------- */
 
+/**
+ * Every quizView assignment funnels through here so the setup screen's page
+ * selection and open sections survive mode changes. A fresh document passes no
+ * previous view and starts with everything selected.
+ */
+function quizViewWith(next, prev) {
+  return {
+    deselected: prev?.deselected ?? {},
+    expanded: prev?.expanded ?? {},
+    ...next,
+  };
+}
+
 function quizPreview() {
   if (!app.viewer || !state.sidecar) return null;
-  return previewQuiz(app.viewer, app.sections ?? [], app.quizView.requested ?? 10);
+  return previewQuiz(
+    app.viewer,
+    app.sections ?? [],
+    app.quizView.requested ?? 10,
+    app.quizView.deselected
+  );
 }
 
 async function startQuizGeneration() {
@@ -2071,6 +2089,7 @@ async function startQuizGeneration() {
       viewer: app.viewer,
       sections: app.sections ?? [],
       requested: app.quizView.requested ?? preview.plan.total,
+      excludedKeys: app.quizView.deselected,
       onProgress: (progress) => {
         app.quizView.progress = progress;
         render();
@@ -2079,7 +2098,10 @@ async function startQuizGeneration() {
 
     if (!quiz) {
       toast('There are no notes to build a quiz from yet.', 'error', 5000);
-      app.quizView = { mode: 'setup', requested: app.quizView.requested, answers: {} };
+      app.quizView = quizViewWith(
+        { mode: 'setup', requested: app.quizView.requested, answers: {} },
+        app.quizView
+      );
       return;
     }
 
@@ -2095,10 +2117,13 @@ async function startQuizGeneration() {
       toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} parts.`);
     }
 
-    app.quizView = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
+    app.quizView = quizViewWith({ mode: 'taking', quizId: quiz.id, index: 0, answers: {} }, app.quizView);
   } catch (err) {
     toast(err.message, 'error', 8000);
-    app.quizView = { mode: 'setup', requested: app.quizView.requested, answers: {} };
+    app.quizView = quizViewWith(
+      { mode: 'setup', requested: app.quizView.requested, answers: {} },
+      app.quizView
+    );
   } finally {
     render();
   }
@@ -2109,12 +2134,12 @@ function finishQuiz() {
   if (!quiz) return;
   const attempt = scoreAttempt(quiz, app.quizView.answers);
   recordAttempt(quiz.id, attempt);
-  app.quizView = { mode: 'results', quizId: quiz.id, attempt };
+  app.quizView = quizViewWith({ mode: 'results', quizId: quiz.id, attempt }, app.quizView);
   render();
 }
 
 function retakeQuiz(quizId) {
-  app.quizView = { mode: 'taking', quizId, index: 0, answers: {} };
+  app.quizView = quizViewWith({ mode: 'taking', quizId, index: 0, answers: {} }, app.quizView);
   state.tab = 'quiz';
   render();
 }

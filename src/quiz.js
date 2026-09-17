@@ -179,10 +179,26 @@ export async function createFolderQuiz({ plan, readings, folderName, onProgress 
   };
 }
 
+/**
+ * Unit keys the reader left out of the quiz, as a plain object or an array.
+ * Null or empty means everything is in, so newly annotated parts join the
+ * quiz without any bookkeeping.
+ */
+function excludedUnitKeys(excludedKeys) {
+  if (!excludedKeys) return null;
+  const keys = Array.isArray(excludedKeys) ? excludedKeys : Object.keys(excludedKeys);
+  return keys.length > 0 ? new Set(keys) : null;
+}
+
+function applyExclusions(units, excludedKeys) {
+  const banned = excludedUnitKeys(excludedKeys);
+  return banned ? units.filter((unit) => !banned.has(unit.key)) : units;
+}
+
 /** What the setup screen needs to show before anything is generated. */
-export function previewQuiz(viewer, sections, requested) {
+export function previewQuiz(viewer, sections, requested, excludedKeys = null) {
   const units = buildUnits(viewer, sections);
-  return { units, plan: planQuiz(units, requested) };
+  return { units, plan: planQuiz(applyExclusions(units, excludedKeys), requested) };
 }
 
 /**
@@ -191,12 +207,12 @@ export function previewQuiz(viewer, sections, requested) {
  * @param opts.onProgress ({done,total,label}) => void
  * @returns the saved quiz, or null if there was nothing to quiz on
  */
-export async function createQuiz({ viewer, sections, requested, onProgress, signal } = {}) {
-  const units = buildUnits(viewer, sections);
-  const plan = planQuiz(units, requested);
+export async function createQuiz({ viewer, sections, requested, excludedKeys = null, onProgress, signal } = {}) {
+  const included = applyExclusions(buildUnits(viewer, sections), excludedKeys);
+  const plan = planQuiz(included, requested);
   if (plan.allocation.length === 0) return null;
 
-  const byKey = new Map(units.map((unit) => [unit.key, unit]));
+  const byKey = new Map(included.map((unit) => [unit.key, unit]));
   const questions = [];
   const missed = [];
   let model = null;

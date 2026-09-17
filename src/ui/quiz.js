@@ -26,12 +26,12 @@ export function renderQuiz(host, app) {
     },
     onFinish: () => app.finishQuiz(),
     onLeave: () => {
-      app.quizView = { mode: 'setup', requested: view.requested, answers: {} };
+      app.quizView = { ...view, mode: 'setup', quizId: null, answers: {} };
       app.render();
     },
     onRetake: () => app.retakeQuiz(view.quizId),
     onNew: () => {
-      app.quizView = { mode: 'setup', requested: view.requested, answers: {} };
+      app.quizView = { ...view, mode: 'setup', quizId: null, answers: {} };
       app.render();
     },
     onShowSource: (question) => app.showQuizSource(question),
@@ -64,6 +64,22 @@ export function renderQuizRunner(quiz, view, handlers) {
 
 function renderSetup(app, view) {
   const wrap = el('div', {});
+  view.deselected ??= {};
+  view.expanded ??= {};
+
+  // Sections arrive just after the document opens; the coverage groups need
+  // them, so nudge a re-render when they land if they have not yet.
+  if (app.viewer?.type === 'pdf' && (app.sections ?? []).length === 0 && !view.sectionsRequested) {
+    view.sectionsRequested = true;
+    app.viewer
+      .getSections()
+      .then((sections) => {
+        app.sections = sections;
+        app.render();
+      })
+      .catch(() => {});
+  }
+
   const preview = app.quizPreview();
 
   if (!preview || preview.units.length === 0) {
@@ -78,6 +94,11 @@ function renderSetup(app, view) {
   }
 
   const { plan, units } = preview;
+  const unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
+  const deselected = view.deselected;
+  const groups = coverageGroups(app, units);
+  const countByKey = new Map(plan.allocation.map((slot) => [slot.key, slot.count]));
+  const summary = describeSelection(app, units, deselected);
 
   if (view.generating) {
     const progress = view.progress;
@@ -103,6 +124,7 @@ function renderSetup(app, view) {
 
   const countInput = el('input', {
     type: 'number',
+    class: 'quiz-count',
     min: String(Math.max(1, plan.minimum)),
     max: String(plan.capacity),
     value: String(view.requested ?? plan.total),
@@ -127,54 +149,203 @@ function renderSetup(app, view) {
         class: 'btn btn-primary',
         text: 'Create quiz',
         style: 'margin-bottom:1px;',
+        title: summary,
+        disabled: plan.units === 0,
         onclick: () => app.startQuizGeneration(),
       })
     )
   );
 
+  // Which pages made the cut, kept visible under the button.
   wrap.append(
     el('div', {
-      style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
-      text: describePlan(plan),
-    })
-  );
-  wrap.append(
-    el('div', {
-      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:16px;',
-      text:
-        `Between ${plan.minimum} and ${plan.capacity} — at least one question per annotated part, ` +
-        'and no more than your notes can support.',
+      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:4px;',
+      text: summary,
+      title: summary,
     })
   );
 
-  // Coverage preview: exactly what each part will contribute.
+  wrap.append(
+    el('div', {
+      style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
+      text:
+        plan.units === 0
+          ? `Select at least one ${unitWord} below to build a quiz.`
+          : describePlan(plan),
+    })
+  );
+  if (plan.units > 0) {
+    wrap.append(
+      el('div', {
+        style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:8px;',
+        text:
+          `Between ${plan.minimum} and ${plan.capacity} — at least one question per included part, ` +
+          'and no more than your notes can support.',
+      })
+    );
+  }
+
+  // Coverage: sections that open onto their pages, so the reader picks which
+  // pages the quiz covers.
   wrap.append(
     el('div', {
       style:
-        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin-bottom:8px;',
+        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:12px 0 8px;',
       text: 'Coverage',
     })
   );
 
-  const table = el('div', { class: 'quiz-coverage' });
-  for (const slot of plan.allocation) {
-    const unit = units.find((candidate) => candidate.key === slot.key);
-    table.append(
-      el(
-        'div',
-        { class: 'quiz-coverage-row' },
-        el('span', { class: 'quiz-coverage-label', text: slot.label, title: slot.label }),
-        el('span', {
-          class: 'quiz-coverage-notes',
-          text: `${unit?.noteCount ?? 0} note${unit?.noteCount === 1 ? '' : 's'}`,
-        }),
-        el('span', { class: 'quiz-coverage-count', text: `${slot.count}Q` })
-      )
-    );
-  }
-  wrap.append(table);
+  for (const group of groups) wrap.append(coverageGroup(app, view, group, countByKey));
   wrap.append(renderHistory(app));
   return wrap;
+}
+
+/**
+ * The coverage picker groups annotated units under their section. PDFs group
+ * pages under the outline (or its page-chunk fallback); single-scope documents
+ * already quiz per section, so each group holds its one unit.
+ */
+function coverageGroups(app, units) {
+  if (app.viewer?.type !== 'pdf') {
+    return units.map((unit) => ({ id: unit.key, title: unit.label, children: [unit] }));
+  }
+  const pageOf = (unit) => Number(String(unit.key).split(':')[1]);
+  const groups = (app.sections ?? [])
+    .map((section) => ({
+      id: section.id,
+      title: section.title,
+      children: units.filter((unit) => {
+        const page = pageOf(unit);
+        return (
+          Number.isFinite(page) &&
+          page >= (section.fromPage ?? 1) &&
+          page <= (section.toPage ?? Number.MAX_SAFE_INTEGER)
+        );
+      }),
+    }))
+    .filter((group) => group.children.length > 0);
+
+  const placed = new Set(groups.flatMap((group) => group.children.map((unit) => unit.key)));
+  const rest = units.filter((unit) => !placed.has(unit.key));
+  if (rest.length > 0) groups.push({ id: 'quiz:other-pages', title: 'Other pages', children: rest });
+  if (groups.length === 0 && units.length > 0) {
+    groups.push({ id: 'quiz:all-pages', title: 'Pages', children: units });
+  }
+  return groups;
+}
+
+function coverageGroup(app, view, group, countByKey) {
+  const unitWord = app.viewer?.type === 'pdf' ? 'page' : 'section';
+  const children = group.children;
+  const allOn = children.every((unit) => !view.deselected[unit.key]);
+  const open = Boolean(view.expanded[group.id]);
+
+  const head = el(
+    'div',
+    {
+      class: 'section-head',
+      onclick: () => {
+        view.expanded[group.id] = !open;
+        app.render();
+      },
+    },
+    el('span', { style: 'color:var(--text-faint);font-size:11px;', text: open ? '\u25be' : '\u25b8' }),
+    el('span', { class: 'section-title', text: group.title, title: group.title }),
+    el('button', {
+      class: 'link-btn',
+      text: allOn ? 'Unselect all' : 'Select all',
+      title: allOn
+        ? `Leave every ${unitWord} in this section out of the quiz`
+        : `Put every ${unitWord} in this section into the quiz`,
+      onclick: (event) => {
+        event.stopPropagation();
+        for (const unit of children) {
+          if (allOn) view.deselected[unit.key] = true;
+          else delete view.deselected[unit.key];
+        }
+        app.render();
+      },
+    })
+  );
+
+  const wrap = el('div', { class: 'section-item' }, head);
+
+  if (open) {
+    const body = el('div', { class: 'quiz-pages' });
+    for (const unit of children) {
+      const off = Boolean(view.deselected[unit.key]);
+      const count = countByKey.get(unit.key);
+      body.append(
+        el(
+          'div',
+          {
+            class: `quiz-page${off ? ' is-off' : ''}`,
+            title: off ? `Include this ${unitWord} in the quiz` : `Leave this ${unitWord} out of the quiz`,
+            onclick: () => {
+              if (off) delete view.deselected[unit.key];
+              else view.deselected[unit.key] = true;
+              app.render();
+            },
+          },
+          el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
+          el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
+          el('span', {
+            class: 'quiz-coverage-notes',
+            text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
+          }),
+          count === undefined ? null : el('span', { class: 'quiz-coverage-count', text: `${count}Q` })
+        )
+      );
+    }
+    wrap.append(body);
+  }
+
+  return wrap;
+}
+
+/** "1\u20133, 5, 8\u20139" from a list of page numbers. */
+function compressRanges(numbers) {
+  const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+  const parts = [];
+  let start = null;
+  let prev = null;
+  const flush = () => {
+    if (start !== null) parts.push(start === prev ? String(start) : `${start}\u2013${prev}`);
+  };
+  for (const n of sorted) {
+    if (start === null) {
+      start = n;
+      prev = n;
+    } else if (n === prev + 1) {
+      prev = n;
+    } else {
+      flush();
+      start = n;
+      prev = n;
+    }
+  }
+  flush();
+  return parts.join(', ');
+}
+
+/** One line saying which pages made the cut — shown under Create quiz. */
+function describeSelection(app, units, deselected) {
+  const pdf = app.viewer?.type === 'pdf';
+  const word = pdf ? 'page' : 'section';
+  const selected = units.filter((unit) => !deselected[unit.key]);
+  if (selected.length === 0) return `No ${word}s selected.`;
+  if (selected.length === units.length) {
+    return `All ${units.length} ${word}${units.length === 1 ? '' : 's'} selected.`;
+  }
+  if (pdf) {
+    const pages = selected
+      .map((unit) => Number(String(unit.key).split(':')[1]))
+      .filter((n) => Number.isFinite(n));
+    return `Pages ${compressRanges(pages)} selected.`;
+  }
+  const names = selected.map((unit) => unit.label);
+  const shown = names.slice(0, 3).join(', ');
+  return `Selected: ${shown}${names.length > 3 ? `, +${names.length - 3} more` : ''}.`;
 }
 
 function renderHistory(app) {
