@@ -995,7 +995,7 @@ function renderFolderQuizHistory(app, view) {
     wrap.append(
       el(
         'div',
-        { class: 'anno', onclick: () => app.retakeFolderQuiz(item.id) },
+        { class: 'anno quiz-card', onclick: () => app.retakeFolderQuiz(item.id) },
         el(
           'p',
           {
@@ -1051,7 +1051,7 @@ function renderFolderQuizHistory(app, view) {
       el(
         'div',
         {
-          class: 'anno',
+          class: 'anno quiz-card',
           onclick: () => app.openReadingQuiz(readingId, quiz.id, Boolean(progress)),
         },
         el(

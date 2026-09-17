@@ -468,7 +468,7 @@ function renderHistory(app) {
     wrap.append(
       el(
         'div',
-        { class: 'anno', onclick: () => (progress ? app.resumeQuiz(quiz.id) : app.retakeQuiz(quiz.id)) },
+        { class: 'anno quiz-card', onclick: () => (progress ? app.resumeQuiz(quiz.id) : app.retakeQuiz(quiz.id)) },
         el('p', {
           class: 'anno-quote',
           style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',

@@ -1181,6 +1181,15 @@ button.tag {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* Quiz cards in the Quizzes lists: accent on hover, like other rows. */
+.quiz-card:hover {
+  border-color: var(--accent);
+}
+
+.quiz-card:hover .anno-quote {
+  color: var(--accent);
+}
+
 .anno-swatch {
   width: 3px;
   border-radius: 2px;
