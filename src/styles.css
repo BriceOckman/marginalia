@@ -347,6 +347,10 @@ body.platform-darwin .titlebar-inner {
   opacity: 1;
 }
 
+.recents li:hover .recent-name {
+  color: var(--accent);
+}
+
 .recent-main {
   flex: 1;
   min-width: 0;
