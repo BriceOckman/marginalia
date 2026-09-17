@@ -1503,6 +1503,7 @@ async function runCardSearch() {
   check('typing filters the list live', host.querySelectorAll('.card-item').length === 1 && host.textContent.includes('1 of 3 match'), {
     shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
   });
+
   check('matches are marked on the card', [...host.querySelectorAll('.card-text mark')].map((node) => node.textContent).join(',') === 'Locke,consent', {
     marks: [...host.querySelectorAll('.card-text mark')].map((node) => node.textContent),
   });
@@ -1529,6 +1530,31 @@ async function runCardSearch() {
   const clear = host.querySelector('.card-search');
   clear.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   check('escape clears the search', host.querySelectorAll('.card-item').length === 3 && app.cardSearch === '');
+
+  // Ranking: the card the query names comes first, even when another card
+  // mentions the same words in its back.
+  state.sidecar.flashcards.push({
+    id: 'mentions',
+    front: 'Consent',
+    back: 'What a social contract rests on.',
+    source: 'p. 6',
+    tags: [],
+    createdAt: new Date().toISOString(),
+  });
+  app.cardSearch = '';
+  app.render();
+  const ranking = host.querySelector('.card-search');
+  ranking.value = 'social contract';
+  ranking.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  check(
+    'the card whose front is the query comes first',
+    [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id).join(',') === 'a,mentions',
+    { shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id) }
+  );
+  check('a card that only mentions the words is still listed', host.querySelectorAll('.card-item').length === 2);
+  state.sidecar.flashcards = state.sidecar.flashcards.filter((card) => card.id !== 'mentions');
+  app.cardSearch = '';
+  app.render();
 
   await runCardLabels(host, app);
 

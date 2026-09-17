@@ -380,7 +380,14 @@ doing a page's terms) keep their order among themselves, so a page's terms stay 
 **Search** (the box at the top of the tab) filters the list as you type. Every word you enter has
 to appear somewhere on a card — front, back, page or tags, in any order, ignoring case and
 accents — so *contract locke* finds the card whose front is *Social contract* and whose back
-mentions Locke. Matches are marked on the cards, the count reads *n of m match*, and `Esc` clears
+mentions Locke.
+
+Results are **ranked, not just filtered**: the card whose front *is* what you typed comes first,
+then cards whose front carries every word, then cards that match somewhere else — a back, a
+source, a tag. Typing *marbury v. madison* puts that card at the top rather than three rows below
+another card that happens to mention the case. Nothing is dropped by the ranking: a card that
+only mentions your words is still in the list, just below the card they name. Cards of equal rank
+keep the list's own order (newest first). Matches are marked on the cards, the count reads *n of m match*, and `Esc` clears
 it. The same box sits on a folder's Flashcards tab, where it searches the consolidated deck, or
 every reading's own cards until one has been built.
 

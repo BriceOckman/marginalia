@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { findAllPhrases } from '../src/anchor/text.js';
 import { buildTermIndex, termOccurrences, isMarkableTerm, termKey, highlightTerm, pickHoverWinner } from '../src/terms.js';
-import { filterCards, markSegments, tokenize, newestFirst } from '../src/cardsearch.js';
+import { filterCards, markSegments, tokenize, newestFirst, matchRank } from '../src/cardsearch.js';
 
 /* ---------------- findAllPhrases ---------------- */
 
@@ -247,4 +247,46 @@ test('newestFirst does not disturb the stored deck', () => {
   assert.deepEqual(cards.map((card) => card.id), before, 'the sidecar keeps its chronological order');
   assert.deepEqual(newestFirst([]), []);
   assert.deepEqual(newestFirst(null), []);
+});
+
+
+/* ---------------- what a search puts first ---------------- */
+
+const ranked = [
+  { id: 'mentions', front: 'Judicial review', back: 'Established in Marbury v. Madison, 1803.' },
+  { id: 'exact', front: 'Marbury v. Madison', back: 'The 1803 case that established judicial review.' },
+  { id: 'front', front: 'Marbury v. Madison (1803)', back: 'A second card on the same case.' },
+];
+
+test('the card the query names comes first, then fronts, then the rest', () => {
+  assert.deepEqual(
+    filterCards(ranked, 'marbury v. madison').cards.map((card) => card.id),
+    ['exact', 'front', 'mentions']
+  );
+});
+
+test('a card that only mentions the words is still found, just lower down', () => {
+  const found = filterCards(ranked, 'judicial review').cards.map((card) => card.id);
+  // Both cards carry the words; the one whose front they are leads, and the
+  // one that merely mentions them in its back is kept rather than dropped.
+  assert.deepEqual(found, ['mentions', 'exact']);
+});
+
+test('an exact front match beats a longer front containing it', () => {
+  assert.equal(matchRank(ranked[1], tokenize('marbury v. madison'), 'marbury v. madison'), 0);
+  assert.equal(matchRank(ranked[2], tokenize('marbury v. madison'), 'marbury v. madison'), 1);
+  assert.equal(matchRank(ranked[0], tokenize('marbury v. madison'), 'marbury v. madison'), 2);
+});
+
+test('exactness ignores case, accents and surrounding space', () => {
+  const cards = [{ id: 'a', front: 'Régime', back: 'A system of government.' }];
+  assert.equal(matchRank(cards[0], tokenize('  REGIME '), '  REGIME '), 0);
+});
+
+test('cards of equal rank keep the order they arrived in', () => {
+  const same = [
+    { id: 'first', front: 'Federalism in practice', back: '' },
+    { id: 'second', front: 'Fiscal federalism', back: '' },
+  ];
+  assert.deepEqual(filterCards(same, 'federalism').cards.map((card) => card.id), ['first', 'second']);
 });
