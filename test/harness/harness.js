@@ -1267,9 +1267,9 @@ async function runCardSearch() {
   state.sidecar = {
     annotations: [],
     flashcards: [
-      { id: 'a', front: 'Social contract', back: 'Locke and Rousseau: legitimacy rests on consent.', source: 'p. 4', tags: [] },
-      { id: 'b', front: 'Sovereignty', back: 'Supreme authority within a territory.', source: 'p. 9', tags: [] },
-      { id: 'c', front: 'Régime', back: 'A system of government.', source: '', tags: [] },
+      { id: 'a', front: 'Social contract', back: 'Locke and Rousseau: legitimacy rests on consent.', source: 'p. 4', tags: [], createdAt: '2026-03-01T09:00:00.000Z' },
+      { id: 'b', front: 'Sovereignty', back: 'Supreme authority within a territory.', source: 'p. 9', tags: [], createdAt: '2026-03-02T09:00:00.000Z' },
+      { id: 'c', front: 'Régime', back: 'A system of government.', source: '', tags: [], createdAt: '2026-03-03T09:00:00.000Z' },
     ],
     conversations: [],
     summary: { overview: null, sections: [] },
@@ -1281,6 +1281,28 @@ async function runCardSearch() {
 
   app.render();
   check('the flashcards tab has a search box and lists every card', Boolean(host.querySelector('.card-search')) && host.querySelectorAll('.card-item').length === 3);
+  check(
+    'the newest card is at the top of the list',
+    [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id).join(',') === 'c,b,a',
+    { order: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id) }
+  );
+
+  // A card made right now belongs at the top, above a deck already there.
+  state.sidecar.flashcards.push({
+    id: 'fresh',
+    front: 'Federalism',
+    back: '',
+    source: 'p. 12',
+    tags: [],
+    createdAt: new Date().toISOString(),
+  });
+  app.render();
+  check('a card just created is first, not last', host.querySelector('.card-item')?.dataset.id === 'fresh', {
+    order: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
+  });
+  check('the stored deck keeps its chronological order', state.sidecar.flashcards.at(-1).id === 'fresh');
+  state.sidecar.flashcards.pop();
+  app.render();
 
   // Typing is debounced: several keystrokes in a row must cost one render,
   // not one per character. That is what made a big deck feel frozen.

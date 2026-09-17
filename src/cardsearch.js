@@ -81,3 +81,29 @@ export function markSegments(text, tokens) {
   }
   return segments;
 }
+
+/**
+ * Newest first, which is the order the Flashcards tab shows: a card you just
+ * made is at the top, where you are already looking, rather than at the end of
+ * a deck of ninety.
+ *
+ * Stored order is chronological and stays that way — this is a view, so the
+ * .apkg export and everything that reads the sidecar are untouched. Cards are
+ * ordered by when they were created; ties (a study pass writing a page's
+ * terms in one go, or a card saved before createdAt was recorded) keep their
+ * stored order, reversed, so a page's terms stay together and in step with the
+ * rest of the list.
+ *
+ * Pure; unit-tested.
+ */
+export function newestFirst(cards) {
+  return (cards ?? [])
+    .map((card, index) => ({ card, index }))
+    .sort((a, b) => {
+      const at = Date.parse(a.card?.createdAt ?? '');
+      const bt = Date.parse(b.card?.createdAt ?? '');
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at;
+      return b.index - a.index;
+    })
+    .map((entry) => entry.card);
+}

@@ -9,7 +9,7 @@ import {
   getConversation,
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
-import { filterCards, markSegments } from '../cardsearch.js';
+import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -339,7 +339,8 @@ export function markedText(text, tokens) {
 }
 
 export function renderCards(host, app) {
-  const all = state.sidecar?.flashcards ?? [];
+  // Newest first: a card just made is at the top, where the reader is looking.
+  const all = newestFirst(state.sidecar?.flashcards ?? []);
   const query = app.cardSearch ?? '';
   const { cards, tokens, active } = filterCards(all, query);
 

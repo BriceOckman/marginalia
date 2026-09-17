@@ -353,6 +353,12 @@ was the problem, and the retry is only kept if it is better on every count than 
 The phrase list, the substance check and the length check are plain functions in
 `electron/lib/cardtext.js`, so they are unit-tested instead of hoped for.
 
+The list runs **newest first**, so a card you just made — by hand, from a highlight, or by
+auto-study — is at the top where you are already looking, rather than at the end of a deck of
+ninety. That is a view, not a reordering: the sidecar keeps its chronological order, so the Anki
+export and everything else that reads it are unaffected. Cards written in one go (a study pass
+doing a page's terms) keep their order among themselves, so a page's terms stay together.
+
 **Search** (the box at the top of the tab) filters the list as you type. Every word you enter has
 to appear somewhere on a card — front, back, page or tags, in any order, ignoring case and
 accents — so *contract locke* finds the card whose front is *Social contract* and whose back
