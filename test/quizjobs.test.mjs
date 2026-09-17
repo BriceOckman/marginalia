@@ -182,3 +182,147 @@ test('an empty allocation is rejected up front', () => {
 test('a missing model call is rejected up front', () => {
   assert.throws(() => startQuizJob(specFor(['page:1']), () => {}, {}), /needs generateQuizQuestions/);
 });
+
+/* ------------------------------------------------------------------ */
+/* Folder quiz jobs                                                    */
+/* ------------------------------------------------------------------ */
+
+const { startFolderQuizJob: startFolderJob } = await import('../electron/lib/quizjobs.js');
+
+function folderSpec() {
+  const reading = (id, name, pages) => ({
+    id,
+    name,
+    units: pages.map((page) => ({
+      key: `page:${page}`,
+      label: `p. ${page}`,
+      notes: [note(`${id}:${page}:a`, `note A on ${name} p.${page}`)],
+    })),
+    allocation: pages.map((page, i) => ({ key: `page:${page}`, label: `p. ${page}`, count: i === 0 ? 2 : 1 })),
+  });
+  const readings = [reading('lib-a', 'alpha.pdf', [1, 2]), reading('lib-b', 'beta.pdf', [5])];
+  return {
+    folderId: 'folder-1',
+    folderName: 'Biology',
+    readings,
+    requested: 10,
+    planned: 5,
+    fullCoverage: false,
+  };
+}
+
+/** Collects folder-channel events; resolves when the folder job is done. */
+function folderCollector() {
+  const events = [];
+  let resolveDone;
+  const donePromise = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+  const emit = (channel, payload) => {
+    events.push({ channel, payload });
+    if (channel === 'folderquiz:done') resolveDone(payload);
+  };
+  return { events, emit, donePromise };
+}
+
+test('a folder job builds the quiz: progress, namespaced questions, per-reading coverage', async () => {
+  const spec = folderSpec();
+  const { generate } = fakeGenerate();
+  const { events, emit, donePromise } = folderCollector();
+
+  const jobId = startFolderJob(spec, emit, { generateQuizQuestions: generate });
+  assert.match(jobId, /^fqj_/);
+
+  const done = await donePromise;
+  assert.equal(done.jobId, jobId);
+  assert.ok(done.quiz, 'expected a quiz');
+  assert.match(done.quiz.id, /^fq_/);
+  assert.equal(done.quiz.folderName, 'Biology');
+
+  const progress = events.filter((e) => e.channel === 'folderquiz:progress');
+  assert.deepEqual(
+    progress.map((e) => e.payload.done),
+    [1, 2, 3]
+  );
+  assert.ok(progress.every((e) => e.payload.total === 3 && e.payload.jobId === jobId));
+  assert.equal(
+    progress.reduce((sum, e) => sum + e.payload.questions, 0),
+    5,
+    '2 + 1 + 2 questions across the three slots'
+  );
+
+  const quiz = done.quiz;
+  assert.equal(quiz.questions.length, 5);
+  // Unit keys and ids are namespaced by reading so two readings' page:1
+  // never collide.
+  assert.ok(quiz.questions.every((q) => q.unitKey.startsWith(`${q.readingId}::`)));
+  assert.ok(
+    quiz.questions.every((q) => ['lib-a', 'lib-b'].includes(q.readingId) && typeof q.readingName === 'string')
+  );
+  // onShowSource in the folder quiz tab reads question.readingId.
+  assert.ok(quiz.questions.every((q) => Array.isArray(q.sourceIds) && q.sourceIds.length === 1));
+  assert.deepEqual(
+    quiz.coverage.map((c) => [c.key, c.label, c.planned, c.asked]),
+    [
+      ['lib-a', 'alpha.pdf', 3, 3],
+      ['lib-b', 'beta.pdf', 2, 2],
+    ]
+  );
+  assert.deepEqual(quiz.missed, []);
+  assert.deepEqual(quiz.attempts, []);
+});
+
+test('a folder job records a failed reading unit and keeps the rest', async () => {
+  const spec = folderSpec();
+  const { generate } = fakeGenerate({ failKeys: new Set(['lib-b::page:5']) });
+  const { emit, donePromise } = folderCollector();
+
+  startFolderJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  const quiz = done.quiz;
+  assert.ok(quiz, 'the rest of the quiz should still build');
+  assert.equal(quiz.questions.length, 3);
+  assert.equal(quiz.missed.length, 1);
+  assert.equal(quiz.missed[0].readingId, 'lib-b');
+  assert.match(quiz.missed[0].reason, /model refused/);
+  assert.equal(quiz.coverage.find((c) => c.key === 'lib-b').asked, 0);
+});
+
+test('a folder job with every unit failing reports an error, not a quiz', async () => {
+  const spec = folderSpec();
+  const { generate } = fakeGenerate({ failKeys: new Set(['lib-a::page:1', 'lib-a::page:2', 'lib-b::page:5']) });
+  const { emit, donePromise } = folderCollector();
+
+  startFolderJob(spec, emit, { generateQuizQuestions: generate });
+  const done = await donePromise;
+  assert.equal(done.quiz, null);
+  assert.match(done.error, /could not be generated/i);
+});
+
+test('a folder job with no allocation is rejected up front', () => {
+  const spec = { ...folderSpec(), readings: [] };
+  assert.throws(() => startFolderJob(spec, () => {}, { generateQuizQuestions: async () => ({}) }), /Nothing to build/);
+});
+
+test('cancel stops a folder job and it never emits done', async () => {
+  const spec = folderSpec();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const generate = async () => {
+    await gate;
+    return { model: 'm', questions: [] };
+  };
+  const { events, emit } = folderCollector();
+
+  const jobId = startFolderJob(spec, emit, { generateQuizQuestions: generate });
+  assert.equal(cancelQuizJob(jobId), true, 'the shared job map cancels folder jobs too');
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.ok(
+    events.every((e) => e.channel !== 'folderquiz:done'),
+    'a cancelled folder job must not complete'
+  );
+});

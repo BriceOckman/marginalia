@@ -66,7 +66,7 @@ import {
 import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
-import { applyExclusions, buildUnits, unitsFromAnnotations, createFolderQuiz } from './quiz.js';
+import { applyExclusions, buildUnits, unitsFromAnnotations } from './quiz.js';
 import { outlineSectionsForBytes } from './pdfoutline.js';
 import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
@@ -164,6 +164,7 @@ const app = {
   exportFolderDeck,
   folderQuizPlan,
   startFolderQuiz,
+  stopFolderQuizJob,
   retakeFolderQuiz,
   renderFolderQuizRunner,
   quizPreview,
@@ -214,6 +215,8 @@ async function boot() {
   // completion arrive here no matter which reading is open.
   window.api.quiz.onProgress(onQuizJobProgress);
   window.api.quiz.onDone(onQuizJobDone);
+  window.api.folderQuiz.onProgress(onFolderQuizJobProgress);
+  window.api.folderQuiz.onDone(onFolderQuizJobDone);
 }
 
 /**
@@ -602,37 +605,7 @@ function openQuizDialog(entry) {
    */
   async function dialogSections(entry, sidecar) {
     const cached = freshOutline(sidecar);
-    if (cached.length > 0) return cached;
-    let doc;
-    try {
-      doc = await window.api.loadDocument(entry.id);
-    } catch (err) {
-      console.warn('[quiz dialog] could not load document for outline:', err);
-      return [];
-    }
-    if (doc.docType !== 'pdf' || !doc.bytes) return [];
-    let sections;
-    try {
-      sections = await outlineSectionsForBytes(doc.bytes);
-    } catch (err) {
-      console.warn('[quiz dialog] outline extraction failed:', err);
-      return [];
-    }
-    const compact = sections.map((section) => ({
-      id: section.id,
-      title: section.title,
-      fromPage: section.fromPage,
-      toPage: section.toPage,
-    }));
-    // Cache for next time, serialized with the other closed-reading
-    // sidecar writes so a finishing quiz job cannot clobber it.
-    chainSidecarWrite(entry.id, async () => {
-      const current = await window.api.readSidecar(entry.id);
-      current.document.outline = compact;
-      current.document.outlineHash = current.document.contentHash ?? null;
-      await window.api.writeSidecar(entry.id, current);
-    }).catch(() => {});
-    return sections;
+    return cached.length > 0 ? cached : closedReadingSections(entry.id);
   }
 
   /** Section groups for the picker: outline sections when known, else one flat group. */
@@ -1203,16 +1176,36 @@ async function exportFolderDeck() {
 
 /* ---------------- folder quiz ---------------- */
 
-function folderReadingsForQuiz() {
+/**
+ * Every folder reading that has notes, with its annotated units — the
+ * coverage picker lists these; the plan and the job spec filter them.
+ */
+function folderQuizReadings() {
   const view = app.folderView;
-  const selected = view.quizSelection ?? new Set();
   return (view.aggregate?.readings ?? [])
-    .filter((reading) => selected.has(reading.id))
     .map((reading) => ({
       id: reading.id,
       name: reading.name,
+      docType: reading.docType,
       units: unitsFromAnnotations(reading.annotations),
-    }));
+    }))
+    .filter((reading) => reading.units.length > 0);
+}
+app.folderQuizReadings = folderQuizReadings;
+
+/**
+ * The readings (and pages) the folder quiz covers: everything not
+ * deselected in the coverage picker. Deselected keys are
+ * `${readingId}::${unitKey}`, mirroring the reading quiz tab.
+ */
+function folderReadingsForQuiz() {
+  const deselected = app.folderView.quizDeselected ?? {};
+  return folderQuizReadings()
+    .map((reading) => ({
+      ...reading,
+      units: reading.units.filter((unit) => !deselected[`${reading.id}::${unit.key}`]),
+    }))
+    .filter((reading) => reading.units.length > 0);
 }
 
 function folderQuizPlan() {
@@ -1223,35 +1216,128 @@ function folderQuizPlan() {
   });
 }
 
+/** The folder quiz job spec: readings with their annotated units and the plan's per-unit allocation. */
+function folderQuizJobSpec() {
+  const view = app.folderView;
+  if (!view?.aggregate) return null;
+  const readings = folderReadingsForQuiz();
+  const plan = planFolderQuiz(readings, view.quizRequested ?? 10, {
+    fullCoverage: Boolean(view.quizFullCoverage),
+  });
+  if (plan.readings.length === 0) return null;
+  const byId = new Map(readings.map((reading) => [reading.id, reading]));
+  return {
+    folderId: view.id,
+    folderName: view.aggregate.folder.name,
+    readings: plan.readings.map((planned) => {
+      const source = byId.get(planned.id);
+      return {
+        id: planned.id,
+        name: planned.name,
+        units: planned.units.map((slot) => {
+          const unit = source.units.find((candidate) => candidate.key === slot.key);
+          return {
+            key: slot.key,
+            label: slot.label,
+            notes: unit.notes.map((note) => ({ id: note.id, text: note.text, note: note.note, kind: note.kind })),
+          };
+        }),
+        allocation: planned.units.map((slot) => ({ key: slot.key, label: slot.label, count: slot.count })),
+      };
+    }),
+    requested: plan.requested,
+    planned: plan.total,
+    fullCoverage: plan.fullCoverage,
+  };
+}
+
+/**
+ * Start a folder quiz build as a background job: it keeps going even if the
+ * reader navigates away mid-build, and lands in the folder's quiz list.
+ */
 async function startFolderQuiz() {
   if (!requireKey()) return;
   const view = app.folderView;
-  const readings = folderReadingsForQuiz();
-  const plan = folderQuizPlan();
-  if (!plan || plan.readings.length === 0) {
-    toast('Choose at least one reading that has notes.', 'error', 5000);
+  const spec = folderQuizJobSpec();
+  if (!spec) {
+    toast('Select at least one page with notes below.', 'error', 5000);
     return;
   }
 
-  view.quizState = { mode: 'setup', generating: true, progress: null };
+  let jobId;
+  try {
+    jobId = await window.api.folderQuiz.start(spec);
+  } catch (err) {
+    toast(err.message, 'error', 8000);
+    return;
+  }
+  app.folderQuizJobs.set(jobId, {
+    folderId: spec.folderId,
+    folderName: spec.folderName,
+    planned: spec.planned,
+    questionsDone: 0,
+  });
+  view.quizJobId = jobId;
   render();
+}
+
+/** Stop the folder quiz build; the partial quiz is scrapped. */
+async function stopFolderQuizJob(jobId) {
+  const job = app.folderQuizJobs.get(jobId);
+  if (!job) return;
+  app.folderQuizJobs.delete(jobId);
+  try {
+    await window.api.folderQuiz.cancel(jobId);
+  } catch {
+    /* the job is already gone */
+  }
+  const view = app.folderView;
+  if (view?.quizJobId === jobId) view.quizJobId = null;
+  render();
+  toast('Quiz building stopped.');
+}
+
+function onFolderQuizJobProgress({ jobId, questions }) {
+  const job = app.folderQuizJobs.get(jobId);
+  if (!job) return;
+  job.questionsDone = (job.questionsDone ?? 0) + (questions ?? 0);
+  // Only re-render for the open folder; other folders' cards render when
+  // their quiz tab opens.
+  if (app.folderView?.id === job.folderId) render();
+}
+
+async function onFolderQuizJobDone({ jobId, quiz, error }) {
+  const job = app.folderQuizJobs.get(jobId);
+  app.folderQuizJobs.delete(jobId);
+  if (!job) return;
+
+  const view = app.folderView;
+  const stillHere = view?.id === job.folderId;
+  if (stillHere && view.quizJobId === jobId) view.quizJobId = null;
+
+  if (error || !quiz) {
+    toast(`Could not build the quiz for \u201c${job.folderName}\u201d: ${error ?? 'unknown error'}`, 'error', 8000);
+    render();
+    return;
+  }
 
   try {
-    const quiz = await createFolderQuiz({
-      plan,
-      readings,
-      folderName: view.aggregate.folder.name,
-      onProgress: (progress) => {
-        view.quizState.progress = progress;
-        render();
-      },
-    });
+    if (stillHere) {
+      const quizzes = [quiz, ...(view.quizzes ?? [])];
+      await window.api.folders.writeQuizzes(view.id, quizzes);
+      view.quizzes = quizzes;
+    } else {
+      const current = await window.api.folders.readQuizzes(job.folderId);
+      await window.api.folders.writeQuizzes(job.folderId, [quiz, ...current]);
+    }
+  } catch (err) {
+    toast(`The quiz for \u201c${job.folderName}\u201d was built but could not be saved: ${err.message}`, 'error', 8000);
+    render();
+    return;
+  }
 
-    const quizzes = [quiz, ...(view.quizzes ?? [])];
-    await window.api.folders.writeQuizzes(view.id, quizzes);
-    view.quizzes = quizzes;
-
-    const uncovered = quiz.coverage.filter((slot) => slot.asked === 0);
+  const uncovered = (quiz.coverage ?? []).filter((slot) => slot.asked === 0);
+  if (stillHere && view.tab === 'quiz') {
     if (uncovered.length > 0) {
       toast(
         `Quiz ready, but ${uncovered.length} reading${uncovered.length === 1 ? '' : 's'} could not be covered: ` +
@@ -1262,14 +1348,11 @@ async function startFolderQuiz() {
     } else {
       toast(`Quiz ready: ${quiz.questions.length} questions across all ${quiz.coverage.length} readings.`);
     }
-
     view.quizState = { mode: 'taking', quizId: quiz.id, index: 0, answers: {} };
-  } catch (err) {
-    toast(err.message, 'error', 8000);
-    view.quizState = { mode: 'setup' };
-  } finally {
-    render();
+  } else {
+    toast(`Quiz for \u201c${job.folderName}\u201d built \u2014 ${quiz.questions.length} questions.`);
   }
+  render();
 }
 
 function retakeFolderQuiz(quizId) {
@@ -2447,6 +2530,9 @@ function quizPreview() {
 const quizJobs = new Map();
 app.quizJobs = quizJobs;
 
+/** Live folder quiz builds: jobId -> { folderId, folderName, planned, questionsDone }. */
+app.folderQuizJobs = new Map();
+
 /**
  * Serializes sidecar read-modify-write cycles per reading, so two quiz jobs
  * finishing for the same closed reading cannot clobber each other's save.
@@ -2461,6 +2547,49 @@ function chainSidecarWrite(libraryId, fn) {
   });
   return next;
 }
+
+/**
+ * Section headers for a closed reading: the cached outline when fresh,
+ * otherwise extracted from the PDF on demand (then cached for next time).
+ * Shared by the library quiz dialog and the folder quiz coverage picker.
+ */
+async function closedReadingSections(libraryId) {
+  const sidecar = await window.api.readSidecar(libraryId);
+  const outline = sidecar.document?.outline ?? [];
+  const fresh = outline.length > 0 && (sidecar.document?.outlineHash ?? null) === (sidecar.document?.contentHash ?? null);
+  if (fresh) return outline;
+  let doc;
+  try {
+    doc = await window.api.loadDocument(libraryId);
+  } catch (err) {
+    console.warn('[quiz] could not load document for outline:', err);
+    return [];
+  }
+  if (doc.docType !== 'pdf' || !doc.bytes) return [];
+  let sections;
+  try {
+    sections = await outlineSectionsForBytes(doc.bytes);
+  } catch (err) {
+    console.warn('[quiz] outline extraction failed:', err);
+    return [];
+  }
+  const compact = sections.map((section) => ({
+    id: section.id,
+    title: section.title,
+    fromPage: section.fromPage,
+    toPage: section.toPage,
+  }));
+  // Cache for next time, serialized with the other closed-reading
+  // sidecar writes so a finishing quiz job cannot clobber it.
+  chainSidecarWrite(libraryId, async () => {
+    const current = await window.api.readSidecar(libraryId);
+    current.document.outline = compact;
+    current.document.outlineHash = current.document.contentHash ?? null;
+    await window.api.writeSidecar(libraryId, current);
+  }).catch(() => {});
+  return sections;
+}
+app.closedReadingSections = closedReadingSections;
 
 /** The quiz object every builder produces, from units, an allocation, and plan totals. */
 function quizJobSpec({ libraryId, docTitle, units, requested, deselected }) {

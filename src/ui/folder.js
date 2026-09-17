@@ -9,7 +9,7 @@
 import { el, relativeTime, truncate, thinkingIndicator, openModal, toast } from '../util.js';
 import { summarizeNoteSheet } from '../store.js';
 import { createSheetEditor } from './sheeteditor.js';
-import { describeFolderPlan } from '../folderquiz.js';
+import { describeFolderPlan, groupUnitsBySections } from '../folderquiz.js';
 import { filterCards } from '../cardsearch.js';
 import { searchBox, refocusSearch, markedText, kindChip, CARD_PAGE_SIZE } from './panels.js';
 
@@ -566,95 +566,80 @@ function renderQuiz(host, app, view) {
     return;
   }
 
-  const selected = view.quizSelection ?? new Set(view.aggregate.readings.map((reading) => reading.id));
-  view.quizSelection = selected;
+  view.quizDeselected ??= {};
+  view.quizExpanded ??= {};
+  view.quizSections ??= {};
+  const deselected = view.quizDeselected;
 
-  host.append(heading('Which readings?'));
-  const picker = el('div', { class: 'folder-picker' });
-  for (const reading of view.aggregate.readings) {
-    const box = el('input', { type: 'checkbox' });
-    box.checked = selected.has(reading.id);
-    box.addEventListener('change', () => {
-      if (box.checked) selected.add(reading.id);
-      else selected.delete(reading.id);
-      app.render();
-    });
-    picker.append(
-      el(
-        'label',
-        { class: 'folder-picker-row' },
-        box,
-        el('span', { class: 'folder-picker-name', text: reading.name }),
-        el('span', {
-          class: 'folder-picker-meta',
-          text: `${reading.annotations.length} highlights`,
-        })
-      )
-    );
+  const readings = app.folderQuizReadings();
+  if (readings.length === 0) {
+    host.append(emptyState('Nothing to quiz on', 'None of the readings in this folder has notes yet.'));
+    host.append(renderFolderQuizHistory(app, view));
+    return;
   }
-  host.append(picker);
+
+  // A build started here keeps running if the folder view was rebuilt
+  // while it worked, so derive "generating" from the live job map.
+  const liveJobId =
+    [...(app.folderQuizJobs ?? [])].find(([, job]) => job.folderId === view.id)?.[0] ?? null;
+  view.quizJobId = liveJobId;
+  const generating = Boolean(liveJobId);
+
+  const plan = app.folderQuizPlan();
+  const summary = describeFolderSelection(readings, deselected);
+
+  const countInput = el('input', {
+    type: 'number',
+    class: 'quiz-count',
+    min: String(Math.max(1, plan.minimum)),
+    max: String(plan.capacity),
+    // While typing, other renders must not wipe the in-progress value, so it
+    // rides on the view until committed.
+    value: String(view.quizPendingRequested ?? view.quizRequested ?? plan.total),
+    style: 'width:84px;',
+  });
+  countInput.addEventListener('input', () => {
+    view.quizPendingRequested = countInput.value;
+  });
+
+  const createBtn = el('button', {
+    class: 'btn btn-primary',
+    text: generating ? 'Generating\u2026' : 'Create quiz',
+    style: 'margin-bottom:1px;',
+    title: generating ? 'A quiz is already building \u2014 see its card under Quizzes below.' : summary,
+    disabled: plan.readings.length === 0 || generating,
+    onclick: () => app.startFolderQuiz(),
+  });
 
   host.append(
     el(
       'div',
-      { style: 'display:flex;gap:8px;margin:6px 0 16px;' },
-      el('button', {
-        class: 'link-btn',
-        text: 'Select all',
-        onclick: () => {
-          for (const reading of view.aggregate.readings) selected.add(reading.id);
-          app.render();
-        },
-      }),
-      el('button', {
-        class: 'link-btn',
-        text: 'Select none',
-        onclick: () => {
-          selected.clear();
-          app.render();
-        },
-      })
+      { style: 'display:flex;align-items:flex-end;gap:10px;margin-bottom:6px;' },
+      el(
+        'div',
+        {},
+        el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
+        countInput
+      ),
+      createBtn
     )
   );
 
-  const plan = app.folderQuizPlan();
-  if (!plan || plan.readings.length === 0) {
-    host.append(
-      emptyState(
-        'Nothing to quiz on',
-        selected.size === 0 ? 'Choose at least one reading.' : 'None of the selected readings has notes yet.'
-      )
-    );
-    return;
-  }
+  // Which pages made the cut, kept visible under the button.
+  host.append(
+    el('div', {
+      style: 'font-size:11px;color:var(--text-faint);line-height:1.5;margin-bottom:4px;',
+      text: summary,
+      title: summary,
+    })
+  );
 
-  if (quiz.generating) {
-    const progress = quiz.progress;
-    host.append(
-      el(
-        'div',
-        { style: 'padding:8px 0;' },
-        thinkingIndicator(
-          progress?.label
-            ? `Writing questions on ${progress.label} (${progress.done} of ${progress.total})`
-            : 'Writing questions'
-        )
-      )
-    );
-    return;
-  }
-
-  const countInput = el('input', {
-    type: 'number',
-    min: String(Math.max(1, plan.minimum)),
-    max: String(plan.capacity),
-    value: String(view.quizRequested ?? plan.total),
-    style: 'width:84px;',
+  const planLine = el('div', {
+    style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:4px;',
+    text:
+      plan.readings.length === 0 ? 'Select at least one page below to build a quiz.' : describeFolderPlan(plan),
   });
-  countInput.addEventListener('input', () => {
-    app.folderView.quizRequested = Number(countInput.value) || plan.minimum;
-    app.render();
-  });
+  host.append(planLine);
 
   const fullBox = el('input', { type: 'checkbox' });
   fullBox.checked = Boolean(view.quizFullCoverage);
@@ -662,26 +647,6 @@ function renderQuiz(host, app, view) {
     app.folderView.quizFullCoverage = fullBox.checked;
     app.render();
   });
-
-  host.append(
-    el(
-      'div',
-      { style: 'display:flex;align-items:flex-end;gap:10px;margin-bottom:8px;' },
-      el(
-        'div',
-        {},
-        el('label', { style: 'display:block;font-size:12px;font-weight:600;margin-bottom:5px;', text: 'Questions' }),
-        countInput
-      ),
-      el('button', {
-        class: 'btn btn-primary',
-        text: 'Create quiz',
-        style: 'margin-bottom:1px;',
-        onclick: () => app.startFolderQuiz(),
-      })
-    )
-  );
-
   host.append(
     el(
       'label',
@@ -690,7 +655,7 @@ function renderQuiz(host, app, view) {
       el(
         'div',
         {},
-        el('span', { style: 'font-size:12.5px;', text: 'Full coverage — a question from every annotated part' }),
+        el('span', { style: 'font-size:12.5px;', text: 'Full coverage \u2014 a question from every annotated part' }),
         el('div', {
           class: 'hint',
           text: `Off: every selected reading is guaranteed a question (floor ${plan.readings.length}). On: every one of the ${plan.unitCount} annotated parts is (floor ${plan.unitCount}).`,
@@ -701,66 +666,281 @@ function renderQuiz(host, app, view) {
 
   host.append(
     el('div', {
-      style: 'font-size:11.5px;color:var(--text-dim);line-height:1.5;margin-bottom:14px;',
-      text: describeFolderPlan(plan),
+      style:
+        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:12px 0 8px;',
+      text: 'Coverage',
     })
   );
 
-  host.append(heading('Coverage'));
-  const table = el('div', { class: 'quiz-coverage' });
-  for (const reading of plan.readings) {
-    table.append(
+  const countSpans = [];
+  for (const reading of readings) host.append(folderReadingGroup(app, view, reading, plan, countSpans));
+
+  // Committing the count must not rebuild the page: the input keeps focus,
+  // and a click that caused the blur (Create quiz) still lands on its button.
+  // Only the plan-dependent bits \u2014 the per-page question counts, the plan
+  // line, and the button state \u2014 refresh in place.
+  countInput.addEventListener('change', () => {
+    const raw = countInput.value.trim();
+    const n = Number(raw);
+    view.quizRequested = raw !== '' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : plan.minimum;
+    view.quizPendingRequested = undefined;
+
+    const next = app.folderQuizPlan();
+    // The plan clamps to what the notes can support; the box shows the real
+    // total, not the wish.
+    if (next.clamped) view.quizRequested = next.total;
+    countInput.value = String(view.quizRequested);
+
+    const nextCounts = new Map();
+    for (const planned of next.readings) {
+      for (const slot of planned.units) nextCounts.set(`${planned.id}::${slot.key}`, slot.count);
+    }
+    for (const [key, span] of countSpans) {
+      const c = nextCounts.get(key);
+      span.textContent = c === undefined ? '' : `${c}Q`;
+    }
+    planLine.textContent =
+      next.readings.length === 0 ? 'Select at least one page below to build a quiz.' : describeFolderPlan(next);
+    createBtn.disabled = next.readings.length === 0 || generating;
+  });
+
+  host.append(renderFolderQuizHistory(app, view));
+}
+
+/** One line saying which pages made the cut \u2014 shown under Create quiz. */
+function describeFolderSelection(readings, deselected) {
+  let total = 0;
+  let selected = 0;
+  let pdf = true;
+  for (const reading of readings) {
+    if (reading.docType !== 'pdf') pdf = false;
+    for (const unit of reading.units) {
+      total += 1;
+      if (!deselected[`${reading.id}::${unit.key}`]) selected += 1;
+    }
+  }
+  const word = pdf ? 'page' : 'part';
+  const readingWord = readings.length === 1 ? 'reading' : 'readings';
+  if (selected === 0) return `No ${word}s selected.`;
+  if (selected === total) {
+    return `All ${total} ${word}${total === 1 ? '' : 's'} selected across ${readings.length} ${readingWord}.`;
+  }
+  return `${selected} of ${total} ${word}s selected.`;
+}
+
+/**
+ * One reading's coverage group: a collapsible header with per-reading
+ * Select all / Unselect all, opening onto its pages grouped under the
+ * reading's section headers.
+ */
+function folderReadingGroup(app, view, reading, plan, countSpans) {
+  const deselected = view.quizDeselected;
+  const keyOf = (unitKey) => `${reading.id}::${unitKey}`;
+  const units = reading.units;
+  const unitWord = reading.docType === 'pdf' ? 'page' : 'section';
+  const selectedCount = units.filter((unit) => !deselected[keyOf(unit.key)]).length;
+  const allOn = selectedCount === units.length;
+  const open = Boolean(view.quizExpanded[reading.id]);
+
+  const head = el(
+    'div',
+    {
+      class: 'section-head',
+      onclick: () => {
+        view.quizExpanded[reading.id] = !open;
+        app.render();
+      },
+    },
+    el('span', { style: 'color:var(--text-faint);font-size:11px;', text: open ? '\u25be' : '\u25b8' }),
+    el('span', { class: 'section-title', text: reading.name, title: reading.name }),
+    el('span', {
+      style: 'font-size:11px;color:var(--text-faint);margin-right:8px;white-space:nowrap;',
+      text: `${selectedCount} of ${units.length} ${unitWord}s`,
+    }),
+    el('button', {
+      class: 'link-btn',
+      text: allOn ? 'Unselect all' : 'Select all',
+      title: allOn
+        ? `Leave every ${unitWord} in this reading out of the quiz`
+        : `Put every ${unitWord} in this reading into the quiz`,
+      onclick: (event) => {
+        event.stopPropagation();
+        for (const unit of units) {
+          if (allOn) deselected[keyOf(unit.key)] = true;
+          else delete deselected[keyOf(unit.key)];
+        }
+        app.render();
+      },
+    })
+  );
+
+  const wrap = el('div', { class: 'section-item' }, head);
+
+  if (open) {
+    let secState = view.quizSections[reading.id];
+    if (!secState) {
+      secState = { loading: reading.docType === 'pdf', sections: [] };
+      view.quizSections[reading.id] = secState;
+      if (reading.docType === 'pdf') {
+        // Sections arrive just after the group opens; nudge a re-render when
+        // they land.
+        app.closedReadingSections(reading.id).then(
+          (sections) => {
+            if (app.folderView === view) {
+              view.quizSections[reading.id] = { loading: false, sections };
+              app.render();
+            }
+          },
+          () => {
+            if (app.folderView === view) {
+              view.quizSections[reading.id] = { loading: false, sections: [] };
+              app.render();
+            }
+          }
+        );
+      }
+    }
+    if (secState.loading) {
+      wrap.append(el('div', { class: 'hint', style: 'padding:6px 0;', text: 'Loading sections\u2026' }));
+    } else {
+      const countByKey = new Map();
+      for (const planned of plan.readings) {
+        if (planned.id !== reading.id) continue;
+        for (const slot of planned.units) countByKey.set(keyOf(slot.key), slot.count);
+      }
+      for (const group of groupUnitsBySections(units, secState.sections, unitWord)) {
+        if (group.id !== 'all') {
+          wrap.append(
+            el('div', {
+              style:
+                'font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:.05em;margin:10px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+              text: group.title,
+              title: group.title,
+            })
+          );
+        }
+        const body = el('div', { class: 'quiz-pages' });
+        for (const unit of group.children) {
+          const off = Boolean(deselected[keyOf(unit.key)]);
+          const count = countByKey.get(keyOf(unit.key));
+          const rowKids = [
+            el('span', { class: 'quiz-page-check', text: off ? '' : '\u2713' }),
+            el('span', { class: 'quiz-page-label', text: unit.label, title: unit.label }),
+            el('span', {
+              class: 'quiz-coverage-notes',
+              text: `${unit.noteCount} note${unit.noteCount === 1 ? '' : 's'}`,
+            }),
+          ];
+          if (count !== undefined) {
+            const countSpan = el('span', { class: 'quiz-coverage-count', text: `${count}Q` });
+            countSpans.push([keyOf(unit.key), countSpan]);
+            rowKids.push(countSpan);
+          }
+          body.append(
+            el(
+              'div',
+              {
+                class: `quiz-page${off ? ' is-off' : ''}`,
+                title: off ? `Include this ${unitWord} in the quiz` : `Leave this ${unitWord} out of the quiz`,
+                onclick: () => {
+                  if (off) delete deselected[keyOf(unit.key)];
+                  else deselected[keyOf(unit.key)] = true;
+                  app.render();
+                },
+              },
+              ...rowKids
+            )
+          );
+        }
+        wrap.append(body);
+      }
+    }
+  }
+
+  return wrap;
+}
+
+/**
+ * The folder's quiz list: live "Generating quiz\u2026" cards on top, then the
+ * built quizzes.
+ */
+function renderFolderQuizHistory(app, view) {
+  const liveJobs = [...(app.folderQuizJobs ?? [])].filter(([, job]) => job.folderId === view.id);
+  const history = view.quizzes ?? [];
+  if (liveJobs.length === 0 && history.length === 0) return el('div', {});
+
+  const wrap = el(
+    'div',
+    { style: 'margin-top:24px;' },
+    el('div', {
+      style:
+        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin-bottom:8px;',
+      text: 'Quizzes',
+    })
+  );
+
+  for (const [jobId, job] of liveJobs) {
+    if (job.folderId !== view.id) continue;
+    wrap.append(
       el(
         'div',
-        { class: 'quiz-coverage-row' },
-        el('span', { class: 'quiz-coverage-label', text: reading.name, title: reading.name }),
-        el('span', {
-          class: 'quiz-coverage-notes',
-          text: `${reading.units.length} of ${reading.unitCount} parts`,
+        { class: 'anno' },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: 'Generating quiz\u2026',
         }),
-        el('span', { class: 'quiz-coverage-count', text: `${reading.count}Q` })
+        el(
+          'div',
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: `${job.questionsDone ?? 0} of ${job.planned ?? 0} questions generated` }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Stop',
+            title: 'Stop building this quiz and discard it',
+            onclick: () => app.stopFolderQuizJob(jobId),
+          })
+        )
       )
     );
   }
-  host.append(table);
 
-  const history = view.quizzes ?? [];
-  if (history.length > 0) {
-    host.append(el('div', { style: 'margin-top:22px;' }, heading('Earlier folder quizzes')));
-    for (const item of history) {
-      const best = (item.attempts ?? []).reduce(
-        (top, attempt) => (top && top.right >= attempt.right ? top : attempt),
-        null
-      );
-      host.append(
+  for (const item of history) {
+    const best = (item.attempts ?? []).reduce(
+      (top, attempt) => (top && top.right >= attempt.right ? top : attempt),
+      null
+    );
+    wrap.append(
+      el(
+        'div',
+        { class: 'anno', onclick: () => app.retakeFolderQuiz(item.id) },
+        el('p', {
+          class: 'anno-quote',
+          style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
+          text: `${item.questions.length} questions · ${item.coverage.length} readings`,
+        }),
         el(
           'div',
-          { class: 'anno', onclick: () => app.retakeFolderQuiz(item.id) },
-          el('p', {
-            class: 'anno-quote',
-            style: 'padding-left:0;font-family:var(--font-ui);font-size:13px;',
-            text: `${item.questions.length} questions · ${item.coverage.length} readings`,
-          }),
-          el(
-            'div',
-            { class: 'anno-meta', style: 'padding-left:0;' },
-            el('span', { text: relativeTime(item.createdAt) }),
-            el('span', { text: best ? `best ${best.right}/${best.total}` : 'not taken' }),
-            el('div', { style: 'flex:1' }),
-            el('button', {
-              class: 'link-btn',
-              text: 'Take',
-              onclick: (event) => {
-                event.stopPropagation();
-                app.retakeFolderQuiz(item.id);
-              },
-            })
-          )
+          { class: 'anno-meta', style: 'padding-left:0;' },
+          el('span', { text: relativeTime(item.createdAt) }),
+          el('span', { text: best ? `best ${best.right}/${best.total}` : 'not taken' }),
+          el('div', { style: 'flex:1' }),
+          el('button', {
+            class: 'link-btn',
+            text: 'Take',
+            onclick: (event) => {
+              event.stopPropagation();
+              app.retakeFolderQuiz(item.id);
+            },
+          })
         )
-      );
-    }
+      )
+    );
   }
+  return wrap;
 }
+
 
 /* ------------------------------------------------------------------ */
 /* Pickers                                                             */

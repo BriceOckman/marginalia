@@ -167,3 +167,44 @@ export function describeFolderPlan(plan) {
     ? `${plan.total} questions covering all ${plan.unitCount} annotated parts.`
     : `${plan.total} questions across ${plan.readings.length} ${readingWord}.`;
 }
+
+/**
+ * Group a reading's annotated units under its section headers for the
+ * coverage picker. PDFs group pages under the outline ranges (unmatched
+ * pages land in "Other pages"); other documents quiz per section already,
+ * so they get one flat group. Mirrors the library quiz dialog's grouping.
+ *
+ * @param units    annotated units ({ key, label, ... }); PDF keys are `page:N`
+ * @param sections outline sections ({ id, title, fromPage, toPage })
+ * @param unitWord 'page' for PDFs, 'section' otherwise
+ */
+export function groupUnitsBySections(units, sections, unitWord) {
+  if (unitWord !== 'page' || sections.length === 0) {
+    return [
+      {
+        id: 'all',
+        title: unitWord === 'page' ? 'Pages with notes' : 'Sections with notes',
+        children: units,
+      },
+    ];
+  }
+  const pageOf = (unit) => Number(String(unit.key).split(':')[1]);
+  const groups = sections
+    .map((section) => ({
+      id: section.id,
+      title: section.title,
+      children: units.filter((unit) => {
+        const page = pageOf(unit);
+        return (
+          Number.isFinite(page) &&
+          page >= (section.fromPage ?? 1) &&
+          page <= (section.toPage ?? Number.MAX_SAFE_INTEGER)
+        );
+      }),
+    }))
+    .filter((group) => group.children.length > 0);
+  const placed = new Set(groups.flatMap((group) => group.children.map((unit) => unit.key)));
+  const rest = units.filter((unit) => !placed.has(unit.key));
+  if (rest.length > 0) groups.push({ id: 'quiz:other-pages', title: 'Other pages', children: rest });
+  return groups;
+}

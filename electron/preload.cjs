@@ -86,6 +86,15 @@ contextBridge.exposeInMainWorld('api', {
     onProgress: (cb) => subscribe('quiz:progress', cb),
     onDone: (cb) => subscribe('quiz:done', cb),
   },
+
+  // Folder quiz builds run detached in the main process, one model request
+  // per (reading, unit) slot; progress and completion arrive as events.
+  folderQuiz: {
+    start: (spec) => call('folderquiz:start', spec),
+    cancel: (jobId) => call('folderquiz:cancel', jobId),
+    onProgress: (cb) => subscribe('folderquiz:progress', cb),
+    onDone: (cb) => subscribe('folderquiz:done', cb),
+  },
 });
 
 /** Listen for a main-process event; returns an unsubscribe function. */
