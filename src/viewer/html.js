@@ -81,6 +81,31 @@ export function mountHtml(scroll, doc) {
     }));
   }
 
+  /**
+   * A single-scope reading has no pages, so a note is filed under the heading
+   * it was written beneath: the last heading to have scrolled past the top of
+   * the viewport. The key is the heading's own text, not its position, so the
+   * label survives a reflow at a different zoom.
+   */
+  function currentMark() {
+    const headings = Array.from(content.querySelectorAll('h1, h2, h3')).filter((node) =>
+      node.textContent.trim()
+    );
+    if (headings.length === 0) return null;
+
+    const threshold = scroll.getBoundingClientRect().top + 96;
+    let current = null;
+    for (const heading of headings) {
+      if (heading.getBoundingClientRect().top <= threshold) current = heading;
+    }
+    current = current ?? headings[0];
+
+    const title = current.textContent.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!title) return null;
+    const key = `heading:${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)}`;
+    return { key, label: title };
+  }
+
   return {
     type: doc.docType,
 
@@ -128,6 +153,9 @@ export function mountHtml(scroll, doc) {
     },
 
     getZoom: () => fontScale,
+    /** Single-scope documents have no pages; notes are filed by heading. */
+    currentPage: () => null,
+    currentMark,
     async setZoom(next) {
       fontScale = Math.min(2.2, Math.max(0.7, next));
       content.style.fontSize = `${(17.5 * fontScale).toFixed(1)}px`;

@@ -34,13 +34,43 @@ export function cardMatches(card, tokens) {
 }
 
 /**
+ * How well a card answers the query, smaller being better:
+ *
+ *   0  its front IS the query — you typed the name of the card you wanted
+ *   1  the front contains every word you typed
+ *   2  the match is somewhere else: the back, the source, a tag
+ *
+ * Ranking rather than filtering: the same cards are found either way, so a
+ * card that only mentions the word in its back is still there, below the card
+ * the word names. Pure.
+ */
+export function matchRank(card, tokens, query = '') {
+  if (tokens.length === 0) return 2;
+  const front = fold(card?.front);
+  const wanted = fold(query).trim();
+  if (wanted && front === wanted) return 0;
+  return tokens.every((token) => front.includes(token)) ? 1 : 2;
+}
+
+/**
+ * Cards that match, best answer first: the card the query names, then cards
+ * whose front carries it, then cards that mention it elsewhere. Cards of equal
+ * rank keep the order they came in, which is the list's own (newest first).
+ *
  * @returns {{ cards: Array, tokens: string[], total: number, active: boolean }}
  */
 export function filterCards(cards, query) {
   const tokens = tokenize(query);
   const all = cards ?? [];
   if (tokens.length === 0) return { cards: all, tokens, total: all.length, active: false };
-  return { cards: all.filter((card) => cardMatches(card, tokens)), tokens, total: all.length, active: true };
+
+  const matched = all
+    .filter((card) => cardMatches(card, tokens))
+    .map((card, index) => ({ card, index, rank: matchRank(card, tokens, query) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.card);
+
+  return { cards: matched, tokens, total: all.length, active: true };
 }
 
 /**
@@ -80,4 +110,30 @@ export function markSegments(text, tokens) {
     }
   }
   return segments;
+}
+
+/**
+ * Newest first, which is the order the Flashcards tab shows: a card you just
+ * made is at the top, where you are already looking, rather than at the end of
+ * a deck of ninety.
+ *
+ * Stored order is chronological and stays that way — this is a view, so the
+ * .apkg export and everything that reads the sidecar are untouched. Cards are
+ * ordered by when they were created; ties (a study pass writing a page's
+ * terms in one go, or a card saved before createdAt was recorded) keep their
+ * stored order, reversed, so a page's terms stay together and in step with the
+ * rest of the list.
+ *
+ * Pure; unit-tested.
+ */
+export function newestFirst(cards) {
+  return (cards ?? [])
+    .map((card, index) => ({ card, index }))
+    .sort((a, b) => {
+      const at = Date.parse(a.card?.createdAt ?? '');
+      const bt = Date.parse(b.card?.createdAt ?? '');
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at;
+      return b.index - a.index;
+    })
+    .map((entry) => entry.card);
 }

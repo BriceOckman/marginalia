@@ -47,7 +47,20 @@ import {
   SINGLE_SHOT_MAX_CHARS,
 } from './chunks.js';
 import { describeRange } from './anchor/text.js';
-import { renderNotes, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
+import { createPaneResizer } from './ui/resize.js';
+import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
+import {
+  HIGHLIGHT_TYPES,
+  DEFAULT_TYPE,
+  CUSTOM_COLOR,
+  colorForType,
+  typeOf,
+  typePatch,
+  customTypesUsed,
+} from './hltypes.js';
+import { openLabelMenu } from './ui/labelmenu.js';
 import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt } from './ui/folder.js';
 import { unitsFromAnnotations, createFolderQuiz } from './quiz.js';
@@ -55,7 +68,7 @@ import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
 import { createQuiz, previewQuiz, scoreAttempt } from './quiz.js';
 import { openSettings } from './ui/settings.js';
-import { el, toast, truncate, uid, openModal, relativeTime } from './util.js';
+import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
 const dom = {
   library: document.getElementById('library'),
@@ -71,6 +84,8 @@ const dom = {
   docBadge: document.getElementById('doc-badge'),
   btnHome: document.getElementById('btn-home'),
   btnOpen: document.getElementById('btn-open'),
+  btnNotes: document.getElementById('btn-notes'),
+  btnNote: document.querySelector('.selection-toolbar [data-action="note"]'),
   btnExport: document.getElementById('btn-export'),
   btnSettings: document.getElementById('btn-settings'),
   dropzone: document.getElementById('dropzone'),
@@ -83,12 +98,15 @@ const dom = {
   zoomIn: document.getElementById('zoom-in'),
   zoomOut: document.getElementById('zoom-out'),
   status: document.getElementById('viewer-status'),
-  countNotes: document.getElementById('count-notes'),
+  countHighlights: document.getElementById('count-highlights'),
   countCards: document.getElementById('count-cards'),
   countQuiz: document.getElementById('count-quiz'),
+  sidebar: document.getElementById('sidebar'),
+  paneResize: document.getElementById('pane-resize'),
+  notesPane: document.getElementById('notes-pane'),
   panels: {
     summary: document.getElementById('panel-summary'),
-    notes: document.getElementById('panel-notes'),
+    highlights: document.getElementById('panel-highlights'),
     cards: document.getElementById('panel-cards'),
     quiz: document.getElementById('panel-quiz'),
     ask: document.getElementById('panel-ask'),
@@ -106,7 +124,6 @@ const app = {
   render,
   focusAnnotation,
   focusCard,
-  toggleHighlightLayer,
   createCardFromAnnotation,
   newCard,
   cardSearch: '',
@@ -130,11 +147,13 @@ const app = {
   bgStudy: null,
   quizView: { mode: 'setup', requested: null, answers: {} },
   folderView: { id: null, tab: 'readings', aggregate: null },
+  toggleNotes,
   openFolder,
   closeFolder,
   renameFolder,
   editFolderReadings,
   removeReadingFromFolder,
+  saveFolderNotes,
   openReadingFromFolder,
   consolidateFolder,
   exportFolderDeck,
@@ -157,6 +176,8 @@ async function boot() {
   document.body.classList.add(`platform-${window.api.platform}`);
   app.settings = await window.api.getSettings();
   state.settings = app.settings;
+  applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
+  wirePaneResize();
   app.autoStudy = createAutoStudy({
     onStatus: showViewerStatus,
     onChange: (scope) => {
@@ -183,18 +204,62 @@ async function boot() {
   subscribe(onStoreChange);
 }
 
+/**
+ * The selection toolbar offers types, not colors: highlighting something is
+ * saying what it is, and the color follows from that. Keys 1-3 are the same
+ * three, in the same order, and 4 is the one at the end — "…", for a type of
+ * your own, which paints pink like every type you name.
+ */
 function renderSwatches() {
   dom.swatches.replaceChildren();
-  for (const color of app.settings.highlightColors ?? ['yellow']) {
+  HIGHLIGHT_TYPES.forEach((type, index) => {
     const swatch = el('button', {
       class: 'swatch',
-      'data-color': color,
-      title: `Highlight ${color}`,
-      onclick: () => commitHighlight(color),
+      'data-color': type.color,
+      'data-type': type.label,
+      title: `${type.label} — ${type.hint} (${index + 1})`,
+      onclick: () => commitHighlight(type.label),
     });
-    swatch.style.background = `var(--hl-${color}-solid)`;
     dom.swatches.append(swatch);
-  }
+  });
+
+  const own = el('button', {
+    class: 'swatch is-custom',
+    'data-color': CUSTOM_COLOR,
+    'data-type': '…',
+    title: `A type of your own (${HIGHLIGHT_TYPES.length + 1})`,
+  });
+  own.addEventListener('click', () => openCustomTypePicker(own));
+  dom.swatches.append(own);
+}
+
+/**
+ * Highlight as something of your own: the picker offers the types already
+ * named in this reading, and a box for a new one.
+ *
+ * The selection the toolbar captured is held onto here, because opening the
+ * picker takes focus out of the document and can clear it — what is being
+ * highlighted was decided when the toolbar appeared, not when the name is
+ * typed.
+ */
+function openCustomTypePicker(anchor) {
+  const pending = app.pendingSelection;
+  if (!pending) return;
+
+  openLabelMenu(
+    anchor,
+    {
+      current: null,
+      quick: customTypesUsed(state.sidecar?.annotations ?? []),
+      placeholder: 'name this highlight…',
+      swatch: true,
+    },
+    (type) => {
+      if (!type) return;
+      app.pendingSelection = pending;
+      commitHighlight(type);
+    }
+  );
 }
 
 /** The library screen: every document that has been imported, newest-opened first. */
@@ -304,9 +369,7 @@ function onBackgroundEvent(event) {
     case 'job-done': {
       const { totals = {}, failed = 0 } = event;
       const bits = [];
-      if (totals.vocab) bits.push(`${totals.vocab} vocab`);
-      if (totals.facts) bits.push(`${totals.facts} facts`);
-      if (totals.cards) bits.push(`${totals.cards} cards`);
+      if (totals.vocab) bits.push(`${totals.vocab} term${totals.vocab === 1 ? '' : 's'}`);
       const what = bits.length ? bits.join(', ') : 'nothing new to study';
       toast(`Background study finished “${job.name}”: ${what}.${failed ? ` ${failed} page(s) failed.` : ''}`);
       break;
@@ -504,6 +567,75 @@ async function renderFolders() {
   }
 }
 
+/* ---------------- the width of the right-hand pane ---------------- */
+
+/**
+ * One width for whatever is on the right — the tabs or the notes sheet — so
+ * the document column stays put when notes open and close. The width lives in
+ * a CSS custom property, which is why dragging the divider costs no re-render;
+ * settings only hear about it when the gesture ends.
+ */
+let paneWidth = DEFAULT_PANE_WIDTH;
+
+function applyPaneWidth(width) {
+  paneWidth = width;
+  document.documentElement.style.setProperty('--pane-width', `${width}px`);
+  dom.paneResize?.setAttribute('aria-valuenow', String(width));
+}
+
+const savePaneWidth = debounce((width) => {
+  window.api.setSettings({ paneWidth: width }).catch((err) => console.error('[settings]', err));
+}, 400);
+
+function wirePaneResize() {
+  if (!dom.paneResize) return;
+  dom.paneResize.setAttribute('aria-valuemin', String(MIN_PANE_WIDTH));
+  dom.paneResize.setAttribute('aria-valuemax', String(MAX_PANE_WIDTH));
+
+  createPaneResizer({
+    handle: dom.paneResize,
+    apply: applyPaneWidth,
+    commit: (width) => {
+      applyPaneWidth(width);
+      if (app.settings) app.settings.paneWidth = width;
+      savePaneWidth(width);
+    },
+    current: () => paneWidth,
+  });
+
+  // A window that shrinks below what the stored width allows gives the
+  // document its room back, without forgetting what was asked for.
+  window.addEventListener('resize', () => {
+    const fitted = clampPaneWidth(paneWidth, window.innerWidth);
+    if (fitted !== paneWidth) applyPaneWidth(fitted);
+  });
+}
+
+/* ---------------- notes pane ---------------- */
+
+/**
+ * The notes sheet takes the right side of the reader over from the sidebar:
+ * the document simply narrows, and the tabs come back when notes close. One
+ * pane at a time keeps the reading column wide enough to actually read in.
+ */
+function toggleNotes(next = !state.notesOpen) {
+  const open = Boolean(next) && Boolean(state.doc);
+  if (open === state.notesOpen) {
+    if (open) renderNoteSheet(dom.notesPane, app);
+    return;
+  }
+  state.notesOpen = open;
+  dom.reader.classList.toggle('notes-open', open);
+  dom.sidebar.hidden = open;
+  dom.notesPane.hidden = !open;
+  dom.btnNotes.classList.toggle('is-on', open);
+  dom.btnNotes.setAttribute('aria-pressed', String(open));
+  if (open) {
+    renderNoteSheet(dom.notesPane, app);
+    setTimeout(() => dom.notesPane.querySelector('.sheet-doc')?.focus(), 0);
+  }
+}
+
 /* ---------------- folder screen ---------------- */
 
 async function openFolder(id) {
@@ -519,15 +651,17 @@ async function refreshFolder() {
   const id = app.folderView.id;
   if (!id) return;
   try {
-    const [aggregate, deck, quizzes] = await Promise.all([
+    const [aggregate, deck, quizzes, notes] = await Promise.all([
       window.api.folders.aggregate(id),
       window.api.folders.readDeck(id),
       window.api.folders.readQuizzes(id),
+      window.api.folders.readNotes(id),
     ]);
     if (app.folderView.id !== id) return;
     app.folderView.aggregate = aggregate;
     app.folderView.deck = deck;
     app.folderView.quizzes = quizzes;
+    app.folderView.notes = notes;
   } catch (err) {
     toast(err.message, 'error', 7000);
     closeFolder();
@@ -571,6 +705,27 @@ async function editFolderReadings() {
       renderFolders();
     },
   });
+}
+
+/**
+ * The folder's own sheet. Written straight to the folder's notes.json rather
+ * than into any reading's sidecar — the folder owns this one. Debounced, and
+ * the view's copy is updated in place so a redraw does not lose the text.
+ */
+const flushFolderNotes = debounce(async (id, html) => {
+  try {
+    const saved = await window.api.folders.writeNotes(id, { html });
+    if (app.folderView.id === id) app.folderView.notes = saved;
+  } catch (err) {
+    toast(`Could not save the folder's notes: ${err.message}`, 'error', 7000);
+  }
+}, 700);
+
+function saveFolderNotes(html) {
+  const id = app.folderView.id;
+  if (!id) return;
+  app.folderView.notes = { ...(app.folderView.notes ?? {}), html };
+  flushFolderNotes(id, html);
 }
 
 async function removeReadingFromFolder(readingId) {
@@ -673,7 +828,9 @@ async function exportFolderDeck() {
         front: card.front,
         back: card.back,
         source: [...new Set((card.mergedFrom ?? []).map((source) => source.readingName))].join(' · '),
-        tags: card.mergedFrom?.length > 1 ? ['merged'] : [],
+        // The label rides along as an Anki tag, so the deck can be filtered
+        // by it there as well as here.
+        tags: [...(card.label ? [card.label] : []), ...(card.mergedFrom?.length > 1 ? ['merged'] : [])],
       })),
     });
     toast(`Exported ${result.exported} cards to “${result.deck}”.`, 'info', 6000);
@@ -871,6 +1028,8 @@ function wireChrome() {
       dom.library.hidden = false;
     }
     dom.btnHome.hidden = true;
+    toggleNotes(false);
+    dom.btnNotes.hidden = true;
     dom.btnExport.hidden = true;
     dom.zoomControls.hidden = true;
     dom.status.hidden = true;
@@ -898,6 +1057,8 @@ function wireChrome() {
       render();
     });
   });
+
+  dom.btnNotes.addEventListener('click', () => toggleNotes());
 
   dom.btnExport.addEventListener('click', exportAnki);
 
@@ -940,6 +1101,9 @@ function wireShortcuts() {
     } else if (meta && event.key === 'o') {
       event.preventDefault();
       dom.btnOpen.click();
+    } else if (meta && event.shiftKey && event.key.toLowerCase() === 'n' && state.sidecar) {
+      event.preventDefault();
+      toggleNotes();
     } else if (meta && event.key === 'n' && state.sidecar) {
       event.preventDefault();
       newCard();
@@ -951,12 +1115,16 @@ function wireShortcuts() {
       changeZoom(-0.15);
     } else if (event.key === 'Escape') {
       hideToolbar();
-    } else if (!meta && app.pendingSelection && /^[1-5]$/.test(event.key)) {
-      const colors = app.settings.highlightColors ?? [];
-      const color = colors[Number(event.key) - 1];
-      if (color) {
+    } else if (!meta && app.pendingSelection && /^[1-9]$/.test(event.key)) {
+      const index = Number(event.key) - 1;
+      const type = HIGHLIGHT_TYPES[index];
+      if (type) {
         event.preventDefault();
-        commitHighlight(color);
+        commitHighlight(type.label);
+      } else if (index === HIGHLIGHT_TYPES.length) {
+        // The one at the end of the row: name it yourself.
+        event.preventDefault();
+        openCustomTypePicker(dom.swatches.querySelector('.swatch.is-custom') ?? dom.toolbar);
       }
     }
   });
@@ -1001,6 +1169,7 @@ async function openEntry(libraryId) {
     dom.docBadge.textContent = doc.docType;
     dom.docBadge.hidden = false;
     dom.btnHome.hidden = false;
+    dom.btnNotes.hidden = false;
     dom.btnExport.hidden = false;
     dom.zoomControls.hidden = false;
 
@@ -1116,8 +1285,6 @@ function pageStudyInfo(scope) {
     studied: Boolean(entry) && !entry.error,
     error: entry?.error ?? null,
     vocab: entry?.vocab ?? 0,
-    cards: entry?.cards ?? 0,
-    facts: entry?.facts ?? 0,
     busy,
     queued,
   };
@@ -1266,7 +1433,7 @@ function showViewerStatus(status) {
     refreshStudyChrome();
     const { totals, failed, stoppedBy, cancelled, deferred } = status;
     if (deferred > 0 && !cancelled) {
-      toast(`${deferred} page${deferred === 1 ? '' : 's'} are still waiting — use “Resume” in Notes.`, 'info', 6000);
+      toast(`${deferred} page${deferred === 1 ? '' : 's'} are still waiting — use “Resume” in Highlights.`, 'info', 6000);
     }
     if (stoppedBy) {
       toast(stoppedBy, 'error', 9000);
@@ -1276,7 +1443,7 @@ function showViewerStatus(status) {
     } else if (totals.units > 0) {
       toast(
         `Studied ${totals.units} ${app.viewer?.type === 'pdf' ? 'page' : 'section'}${totals.units === 1 ? '' : 's'}: ` +
-          `${totals.vocab} vocabulary card${totals.vocab === 1 ? '' : 's'}, ${totals.facts} fact${totals.facts === 1 ? '' : 's'} highlighted, ${totals.cards} fact card${totals.cards === 1 ? '' : 's'}` +
+          `${totals.vocab} vocabulary card${totals.vocab === 1 ? '' : 's'}` +
           (totals.duplicates ? ` · ${totals.duplicates} already covered` : '') +
           (failed ? ` · ${failed} failed` : ''),
         'info',
@@ -1309,6 +1476,7 @@ function wireSelection() {
   dom.scroll.addEventListener('mouseup', () => setTimeout(captureSelection, 0));
   dom.scroll.addEventListener('keyup', () => setTimeout(captureSelection, 0));
   dom.scroll.addEventListener('scroll', hideToolbar, { passive: true });
+  dom.scroll.addEventListener('scroll', () => noteSheetFollowScroll(app), { passive: true });
   dom.scroll.addEventListener(
     'scroll',
     () => {
@@ -1358,6 +1526,14 @@ function captureSelection() {
 }
 
 function showToolbar(range) {
+  // Note does one of two things, and says which: with the sheet open it pulls
+  // the passage in as a quote, with the sheet closed it annotates the passage
+  // in the margin the way it always has.
+  dom.btnNote.textContent = state.notesOpen ? 'To notes' : 'Note';
+  dom.btnNote.title = state.notesOpen
+    ? 'Quote this passage into your notes'
+    : 'Highlight this passage and write a note on it';
+
   const rect = range.getBoundingClientRect();
   dom.toolbar.hidden = false;
   const width = dom.toolbar.offsetWidth;
@@ -1380,13 +1556,19 @@ function clearSelection() {
   hideToolbar();
 }
 
-function commitHighlight(color, extra = {}) {
+/**
+ * Make a highlight of `type`. The type decides the color and rides along as
+ * the highlight's one tag, so what it is and what it looks like can never
+ * drift apart.
+ */
+function commitHighlight(type = DEFAULT_TYPE, extra = {}) {
   const pending = app.pendingSelection;
   if (!pending) return null;
   const annotation = addAnnotation({
     scope: pending.scope,
     selector: pending.selector,
-    color,
+    color: colorForType(type) ?? colorForType(DEFAULT_TYPE),
+    tags: type ? [type] : [],
     pageLabel: app.viewer.labelFor(pending.scope),
     ...extra,
   });
@@ -1399,23 +1581,26 @@ dom.toolbar?.addEventListener('click', async (event) => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (!action) return;
 
-  const defaultColor = app.settings.highlightColors?.[0] ?? 'yellow';
-
-  if (action === 'note') {
-    const annotation = commitHighlight(defaultColor);
+  if (action === 'note' && state.notesOpen) {
+    // The sheet is open: the passage belongs in it, and nothing is painted on
+    // the document — a quote in the sheet is a note, not a highlight.
+    insertSelectionAsQuote(app);
+    hideToolbar();
+  } else if (action === 'note') {
+    const annotation = commitHighlight(DEFAULT_TYPE);
     if (annotation) {
       state.activeAnnotationId = annotation.id;
-      state.tab = 'notes';
+      state.tab = 'highlights';
       render();
       setTimeout(() => {
         document.querySelector('.anno.is-active .link-btn')?.click();
       }, 60);
     }
   } else if (action === 'card') {
-    const annotation = commitHighlight(defaultColor);
+    const annotation = commitHighlight(DEFAULT_TYPE);
     if (annotation) await createCardFromAnnotation(annotation.id);
   } else if (action === 'explain') {
-    const annotation = commitHighlight(defaultColor);
+    const annotation = commitHighlight(DEFAULT_TYPE);
     if (annotation) await askAbout(annotation.id);
   }
 });
@@ -1426,20 +1611,10 @@ dom.toolbar?.addEventListener('click', async (event) => {
 
 async function focusAnnotation(id) {
   state.activeAnnotationId = id;
-  state.tab = 'notes';
+  state.tab = 'highlights';
   render();
   await app.highlighter?.scrollToAnnotation(id);
   app.highlighter?.repaint();
-}
-
-/**
- * Notes-tab toggle for the vocab / fact highlight fills on the document.
- * The known-term underlines always paint, whatever the toggles say.
- */
-function toggleHighlightLayer(layer) {
-  state.hlLayers = { ...state.hlLayers, [layer]: !state.hlLayers[layer] };
-  app.highlighter?.repaint();
-  render();
 }
 
 /** Switch to the Flashcards tab and bring one card into view. */
@@ -1463,10 +1638,16 @@ function onHighlightClick(id, at) {
 
   const card = (state.sidecar?.flashcards ?? []).find((item) => item.annotationId === id) ?? null;
   openHighlightMenu(annotation, at, {
-    colors: app.settings.highlightColors ?? ['yellow'],
+    types: [
+      ...HIGHLIGHT_TYPES.map((type) => type.label),
+      ...customTypesUsed(state.sidecar?.annotations ?? []),
+    ].filter((label, index, all) => all.indexOf(label) === index),
+    current: typeOf(annotation),
     card,
-    onColor: (color) => {
-      updateAnnotation(id, { color });
+    onType: (type) => {
+      // The type is the color, so changing one changes the other.
+      updateAnnotation(id, typePatch(annotation.tags, type));
+      app.highlighter?.repaint();
     },
     onCard: () => createCardFromAnnotation(id),
     onOpenCard: (linked) => focusCard(linked.id),
@@ -1520,10 +1701,10 @@ function onTermHover(occurrence, node) {
 }
 
 /**
- * Several highlights can cover one word — a vocab highlight, the reader's
- * own mark, a study highlight. The vocab definition takes prominence:
- * green markers first, then blue newly-defined words, then the reader's
- * highlights, then auto/background-study marks last.
+ * Several highlights can cover one word — a vocabulary highlight, the
+ * reader's own mark, a study highlight. The vocabulary definition takes
+ * prominence: term markers first, then a newly defined word, then the
+ * reader's own highlights, then auto/background-study marks last.
  */
 function onHighlightHover(highlights, node) {
   if (!highlights?.length) {
@@ -2035,7 +2216,7 @@ function render() {
   if (!dom.folder.hidden) renderFolder(dom.folder, app);
   if (!state.sidecar) return;
 
-  dom.countNotes.textContent = String(state.sidecar.annotations.length);
+  dom.countHighlights.textContent = String(state.sidecar.annotations.length);
   dom.countCards.textContent = String(state.sidecar.flashcards.length);
   dom.countQuiz.textContent = String((state.sidecar.quizzes ?? []).length);
 
@@ -2046,7 +2227,9 @@ function render() {
     panel.classList.toggle('is-active', panel.dataset.panel === state.tab);
   }
 
-  if (state.tab === 'notes') renderNotes(dom.panels.notes, app);
+  if (state.notesOpen) renderNoteSheet(dom.notesPane, app);
+
+  if (state.tab === 'highlights') renderHighlights(dom.panels.highlights, app);
   else if (state.tab === 'cards') renderCards(dom.panels.cards, app);
   else if (state.tab === 'summary') renderSummary(dom.panels.summary, app);
   else if (state.tab === 'quiz') renderQuiz(dom.panels.quiz, app);

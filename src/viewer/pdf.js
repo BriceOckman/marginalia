@@ -417,6 +417,35 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
     return wrap ? `page:${wrap.dataset.page}` : null;
   }
 
+  /**
+   * The page most visible in the viewport right now, or null. The notes
+   * sheet uses it to label which page a note belongs to.
+   */
+  function currentPage() {
+    const scrollRect = scroll.getBoundingClientRect();
+    let best = null;
+    let bestVisible = 0;
+    for (const [n, entry] of pages) {
+      const rect = entry.wrap.getBoundingClientRect();
+      const visible =
+        Math.max(0, Math.min(rect.bottom, scrollRect.bottom) - Math.max(rect.top, scrollRect.top));
+      if (visible > bestVisible) {
+        bestVisible = visible;
+        best = n;
+      }
+    }
+    return bestVisible > 0 ? best : null;
+  }
+
+  /**
+   * Where a note written right now belongs: the page in view, labeled the way
+   * the rest of the app labels pages.
+   */
+  function currentMark() {
+    const page = currentPage();
+    return page == null ? null : { key: `page:${page}`, label: `p. ${page}` };
+  }
+
   function scopeElement(scope) {
     const pageNumber = Number(String(scope).split(':')[1]);
     return pages.get(pageNumber) ?? null;
@@ -425,6 +454,8 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
   return {
     type: 'pdf',
     pageCount: pdf.numPages,
+    currentPage,
+    currentMark,
 
     listScopes: () => Array.from(pages.keys()).map((n) => `page:${n}`),
 
@@ -456,7 +487,7 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
       if (!studyInfo) return;
       for (const [pageNumber, entry] of pages) {
         const info = studyInfo(`page:${pageNumber}`) ?? {};
-        const { vocab = 0, facts = 0, cards = 0, studied, error, busy, queued: isQueued } = info;
+        const { vocab = 0, studied, error, busy, queued: isQueued } = info;
 
         if (busy) {
           entry.studyLabel.textContent = 'Studying…';
@@ -469,10 +500,8 @@ export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStud
           entry.studyLabel.dataset.tone = 'muted';
         } else if (studied) {
           entry.studyLabel.textContent =
-            vocab + facts === 0
-              ? 'nothing to study here'
-              : `${vocab} vocab · ${facts} facts${cards ? ` · ${cards} cards` : ''}`;
-          entry.studyLabel.dataset.tone = vocab + facts === 0 ? 'muted' : 'ok';
+            vocab === 0 ? 'nothing to study here' : `${vocab} term${vocab === 1 ? '' : 's'}`;
+          entry.studyLabel.dataset.tone = vocab === 0 ? 'muted' : 'ok';
         } else {
           entry.studyLabel.textContent = 'not studied';
           entry.studyLabel.dataset.tone = 'muted';

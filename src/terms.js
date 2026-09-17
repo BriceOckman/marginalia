@@ -43,7 +43,7 @@ export function termKey(front) {
 
 /** Is this card front a term worth marking, rather than a highlighted passage? */
 export function isMarkableTerm(front) {
-  // A question is a fact card's front, not a term to look for in the text.
+  // A question is a card's front, not a term to look for in the text.
   if (/\?\s*$/.test(String(front ?? ''))) return false;
   const term = normalizeTerm(front);
   if (term.length < MIN_TERM_LENGTH || term.length > MAX_TERM_LENGTH) return false;
@@ -115,7 +115,7 @@ export function pickHoverWinner(annotations, cards = [], terms = []) {
     const card = cards.find((item) => item.annotationId === annotation.id);
     const rank =
       card && terms.some((term) => term.cardId === card.id)
-        ? 0 // blue: a newly defined vocab word
+        ? 0 // a newly defined vocabulary word
         : (annotation.tags ?? []).includes('auto')
           ? 2 // auto/background study
           : 1; // the reader's own highlight
@@ -128,13 +128,13 @@ export function pickHoverWinner(annotations, cards = [], terms = []) {
 }
 
 /**
- * Which definition a blue (stored) highlight should show on hover, if any.
+ * Which definition a stored highlight should show on hover, if any.
  *
  * The card created from the highlight wins — it is the word's own
  * definition. Otherwise the highlight's text may itself match a known term
  * (e.g. a word highlighted by hand that already has a card from elsewhere).
- * Fact cards and passages never enter the term index, so hovering those
- * highlights shows nothing.
+ * A card written from a passage never enters the term index, so hovering
+ * that kind of highlight shows nothing.
  *
  * @param annotation  the stored highlight, or null/undefined
  * @param cards       the reading's flashcards
@@ -152,7 +152,7 @@ export function highlightTerm(annotation, cards = [], terms = []) {
 
 /**
  * Where the known terms appear in a scope's text, skipping anything already
- * covered by a highlight (the blue first-occurrence highlight stays blue) and
+ * covered by a highlight (the first occurrence keeps its own green fill) and
  * never letting two markers overlap.
  *
  * @param text      the scope's text

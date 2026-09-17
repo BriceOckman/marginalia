@@ -45,6 +45,34 @@ export function cleanCardBack(text) {
 }
 
 /**
+ * A back is read in a few seconds: one sentence of definition, at most one
+ * more carrying a fact. This is the backstop on that, not the rule itself —
+ * the prompt asks for the shape, and a reply that overruns it this badly was
+ * rambling rather than being thorough, so it is worth one retry.
+ *
+ * Deliberately loose: three sentences pass, four do not. An abbreviation
+ * ("r. 1199–1216", "adenine vs. thymine") must not read as a sentence end, so
+ * a full stop only counts when what follows looks like a new sentence.
+ */
+export const MAX_BACK_WORDS = 55;
+export const MAX_BACK_SENTENCES = 3;
+
+export function countSentences(back) {
+  const value = cleanCardBack(back);
+  if (!value) return 0;
+  const withoutAbbreviations = value.replace(/\b(?:[A-Za-z]|r|c|ca|cf|e\.g|i\.e|vs|approx|no|fig|ed|pp?)\.\s*/g, ' ');
+  const enders = withoutAbbreviations.match(/[.!?](?=\s+[A-Z(“"']|\s*$)/g);
+  return Math.max(1, enders?.length ?? 1);
+}
+
+export function isConcise(back) {
+  const value = cleanCardBack(back);
+  if (!value) return true;
+  const words = value.split(/\s+/).filter(Boolean).length;
+  return words <= MAX_BACK_WORDS && countSentences(value) <= MAX_BACK_SENTENCES;
+}
+
+/**
  * Is this back substantive enough to be worth keeping? Guards against
  * "A type of government." and against merely echoing the front.
  */

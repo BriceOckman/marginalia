@@ -23,7 +23,10 @@
   --hl-pink-solid: #ff85b9;
   --hl-purple-solid: #b284ff;
 
-  --sidebar-width: 380px;
+  /* The pane on the right of the reader — the tabs, or the notes sheet. One
+     width for both, set by dragging the divider, so the document column does
+     not shift when notes open. */
+  --pane-width: 420px;
   --radius: 10px;
   --shadow: 0 1px 2px rgba(31, 29, 26, 0.06), 0 8px 24px rgba(31, 29, 26, 0.08);
   --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
@@ -339,8 +342,52 @@ body.platform-darwin .titlebar-inner {
 .reader {
   flex: 1;
   display: grid;
-  grid-template-columns: 1fr var(--sidebar-width);
+  grid-template-columns: 1fr 5px var(--pane-width);
   min-height: 0;
+}
+
+/* Whichever pane is showing sits in the last column; the divider is between. */
+.viewer {
+  grid-column: 1;
+}
+
+.pane-resize {
+  grid-column: 2;
+}
+
+.sidebar,
+.notes-pane {
+  grid-column: 3;
+}
+
+/* The divider: a hairline until you reach for it. */
+.pane-resize {
+  position: relative;
+  cursor: col-resize;
+  background: var(--border);
+  border: none;
+  padding: 0;
+  transition: background 120ms ease;
+}
+
+/* A hairline is too thin to hit, so the grab area reaches past it. */
+.pane-resize::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.pane-resize:hover,
+.pane-resize:focus-visible,
+.pane-resize.is-dragging {
+  background: var(--accent);
+  outline: none;
+}
+
+/* While dragging, the cursor holds everywhere and nothing selects. */
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .viewer {
@@ -570,14 +617,6 @@ button.tag {
   cursor: pointer;
 }
 
-button.tag:hover {
-  filter: brightness(0.95);
-}
-
-.tag.is-off {
-  opacity: 0.45;
-}
-
 .tag.vocab {
   background: var(--hl-green);
   border-color: transparent;
@@ -590,12 +629,6 @@ button.tag:hover {
   padding: 9px 11px;
   margin-bottom: 12px;
   background: var(--surface-2);
-}
-
-.tag.fact {
-  background: var(--hl-yellow);
-  border-color: transparent;
-  color: var(--text);
 }
 
 .text-layer ::selection {
@@ -750,13 +783,9 @@ button.tag:hover {
 
 .hl-menu-colors {
   display: flex;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px;
   padding: 3px 4px 5px;
-}
-
-.hl-menu .swatch.is-current {
-  outline: 2px solid var(--accent);
-  outline-offset: 1.5px;
 }
 
 .hl-menu-sep {
@@ -795,47 +824,7 @@ button.tag:hover {
   color: var(--text-faint);
 }
 
-/* The question-cards-per-page picker above the Notes list. */
-.card-count-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-}
-
-.card-count-label {
-  flex-basis: 100%;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.card-count-row .card-count-select {
-  flex: 1;
-  min-width: 110px;
-}
-
-.card-count-select {
-  font: inherit;
-  font-size: 12.5px;
-  padding: 3px 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.card-count-hint {
-  flex-basis: 100%;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-faint);
-}
-
-/* What kind of card: person, event, document, term, fact. */
+/* What kind of card: person, event, document, term, or one of your own. */
 .card-kind {
   font-size: 10px;
   text-transform: uppercase;
@@ -860,8 +849,90 @@ button.tag:hover {
 .card-kind.is-term {
   border-color: var(--hl-blue-solid);
 }
-.card-kind.is-fact {
-  border-color: var(--hl-yellow-solid);
+.card-kind.is-own {
+  border-color: var(--text-faint);
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
+/* The chip is a button on a card in the reader: click it to label the card. */
+.card-kind-btn {
+  font-family: inherit;
+  cursor: pointer;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-kind-btn:hover {
+  border-color: var(--text-dim);
+  color: var(--text);
+}
+
+/* An unlabelled card offers, quietly, to be labelled. */
+.card-kind-btn.is-unset {
+  border-style: dashed;
+  color: var(--text-faint);
+  text-transform: none;
+  letter-spacing: 0.02em;
+  opacity: 0.75;
+}
+
+.card-kind-btn.is-unset:hover {
+  opacity: 1;
+}
+
+/* The label picker. */
+.label-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  min-width: 210px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.label-menu-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.label-menu-kinds .card-kind {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.label-menu-kinds .card-kind.is-current {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.label-menu-own {
+  display: flex;
+  gap: 6px;
+}
+
+.label-menu-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 3px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.label-menu-clear {
+  align-self: flex-start;
 }
 
 /* Search matches in the flashcard list. */
@@ -977,6 +1048,9 @@ button.tag:hover {
 
 .tabs {
   display: flex;
+  /* The pane can now be dragged narrow, so the tabs wrap onto a second row
+     rather than the last of them sliding out of reach. */
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   padding: 0 6px;
   flex: 0 0 auto;
@@ -1195,6 +1269,309 @@ button.tag:hover {
   font-style: italic;
 }
 
+/* A header button that stays pressed while its pane is open. */
+.btn-toggle.is-on {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ---------------- note sheets ---------------- */
+
+/* The pane that takes the right side of the reader over from the sidebar. */
+.notes-pane {
+  border-left: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.sheet-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  flex: 0 0 auto;
+}
+
+.sheet-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.sheet-where,
+.sheet-count {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sheet-close {
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* Formatting bar: quiet until you reach for it. */
+.sheet-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 0 10px 8px;
+  flex: 0 0 auto;
+}
+
+.sheet-tool {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease;
+}
+
+.sheet-tool:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.sheet-tool.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sheet-tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 5px;
+  background: var(--border);
+}
+
+/* The sheet itself: a page, set in from the pane's edges. */
+.sheet-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 40px;
+}
+
+.sheet-doc {
+  min-height: 100%;
+  padding: 22px 22px 60px;
+  border: 1px solid var(--border);
+  border-top-left-radius: var(--radius);
+  border-top-right-radius: var(--radius);
+  border-bottom: none;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  font-size: 14.5px;
+  line-height: 1.7;
+  outline: none;
+  overflow-wrap: break-word;
+}
+
+/* Room in the left margin for the page a note was written under. */
+.sheet-doc.has-gutter {
+  padding-left: 76px;
+}
+
+.sheet-doc.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.sheet-doc > * {
+  position: relative;
+}
+
+/*
+ * The margin label, drawn from the block's own attribute: the first block of
+ * each run carries data-gutter, so nothing has to be measured and the label
+ * cannot drift away from the text it belongs to.
+ */
+.sheet-doc.has-gutter > [data-gutter]::before {
+  content: attr(data-gutter);
+  position: absolute;
+  left: -66px;
+  width: 54px;
+  top: 0.35em;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  pointer-events: none;
+  user-select: none;
+}
+
+.sheet-doc h1 {
+  font-size: 19px;
+  line-height: 1.35;
+  margin: 0.9em 0 0.35em;
+}
+
+.sheet-doc h2 {
+  font-size: 15.5px;
+  line-height: 1.4;
+  margin: 0.8em 0 0.3em;
+}
+
+.sheet-doc > :first-child {
+  margin-top: 0;
+}
+
+.sheet-doc p {
+  margin: 0 0 0.65em;
+}
+
+.sheet-doc ul,
+.sheet-doc ol {
+  margin: 0 0 0.65em;
+  padding-left: 1.5em;
+}
+
+.sheet-doc li {
+  margin: 0.15em 0;
+}
+
+.sheet-doc a {
+  color: var(--accent);
+}
+
+/* The folder's own sheet, above the per-reading previews. */
+.folder-sheet {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  margin-bottom: 22px;
+  overflow: hidden;
+}
+
+.folder-sheet .sheet-head {
+  padding: 9px 12px 6px;
+}
+
+.sheet-scroll.is-folder {
+  max-height: 46vh;
+  padding: 0 12px 12px;
+}
+
+.sheet-scroll.is-folder .sheet-doc {
+  min-height: 180px;
+  padding: 18px 20px 28px;
+  border-radius: var(--radius);
+  border-bottom: 1px solid var(--border);
+}
+
+/* A passage attached from the document; clicking jumps back to it. */
+.note-quote {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--hl-yellow-solid, #d9a821);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+  cursor: pointer;
+}
+
+.note-quote blockquote {
+  margin: 0 0 4px;
+  font-style: italic;
+}
+
+.note-quote figcaption {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.note-quote:hover {
+  filter: brightness(0.97);
+}
+
+/* Brief flash at the passage a quote jumps to. */
+.quote-flash {
+  position: absolute;
+  background: var(--hl-yellow);
+  border: 1px solid var(--hl-yellow-solid, #d9a821);
+  border-radius: 3px;
+  opacity: 0.9;
+  pointer-events: none;
+  animation: quote-flash-fade 1.4s ease-out forwards;
+}
+
+@keyframes quote-flash-fade {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Read-only sheet previews in the folder Notes tab. */
+.sheet-preview-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.sheet-preview-card .folder-group-head {
+  margin-bottom: 8px;
+}
+
+.sheet-preview-section {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+
+.sheet-preview-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  margin-bottom: 2px;
+}
+
+.sheet-preview-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.muted {
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
 .card-actions {
   display: flex;
   align-items: center;
@@ -1360,17 +1737,116 @@ select:focus {
   gap: 3px;
 }
 
+/* A type to highlight as: the dot is the color the passage will take. */
 .swatch {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(0, 0, 0, 0.12);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  padding: 4px 8px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
   cursor: pointer;
-  padding: 0;
+}
+
+.swatch::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 12%);
+  background: var(--hl-yellow-solid);
+}
+
+.swatch[data-color='green']::before { background: var(--hl-green-solid); }
+.swatch[data-color='yellow']::before { background: var(--hl-yellow-solid); }
+.swatch[data-color='purple']::before { background: var(--hl-purple-solid); }
+.swatch[data-color='pink']::before { background: var(--hl-pink-solid); }
+
+.swatch[data-type]::after {
+  content: attr(data-type);
+}
+
+/* The one at the end: a type you name yourself, in the color kept for them. */
+.swatch.is-custom {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding-bottom: 6px;
+  line-height: 0.6;
 }
 
 .swatch:hover {
-  transform: scale(1.14);
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+
+/*
+ * What a highlight is, shown in its own color: on the highlight's row in the
+ * Highlights tab, in the menu that opens when one is clicked, and in the
+ * picker. The type IS the color, so the chip never needs a legend.
+ */
+.hl-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hl-type::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 12%);
+  background: transparent;
+}
+
+.hl-type[data-color='green']::before { background: var(--hl-green-solid); }
+.hl-type[data-color='yellow']::before { background: var(--hl-yellow-solid); }
+.hl-type[data-color='purple']::before { background: var(--hl-purple-solid); }
+.hl-type[data-color='pink']::before { background: var(--hl-pink-solid); }
+
+.hl-type[data-color='green'] { border-color: var(--hl-green-solid); }
+.hl-type[data-color='yellow'] { border-color: var(--hl-yellow-solid); }
+.hl-type[data-color='purple'] { border-color: var(--hl-purple-solid); }
+.hl-type[data-color='pink'] { border-color: var(--hl-pink-solid); }
+
+.hl-type:hover {
+  color: var(--text);
+}
+
+/* A highlight with no type yet asks, quietly, for one. */
+.hl-type.is-unset {
+  border-style: dashed;
+  text-transform: none;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.hl-type.is-unset::before {
+  display: none;
+}
+
+.hl-type.is-current {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .divider {

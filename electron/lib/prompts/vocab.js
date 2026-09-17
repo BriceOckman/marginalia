@@ -10,7 +10,7 @@
  *   document  — a named text: a treaty, act, charter, paper, letter, speech
  *   term      — a technical term, named concept, doctrine, or piece of jargon
  *
- * Every item becomes a blue highlight at its first mention and one flashcard:
+ * Every item becomes a green highlight at its first mention and one flashcard:
  * the name on the front, and on the back an identifying line first (a date
  * for an event, a role and era for a person, an author and year for a
  * document, a definition for a term), then one line on why it matters in
@@ -25,14 +25,13 @@ export const VOCAB_GUIDE = [
     'Four kinds, and every item is tagged with one:',
   '',
   '- "person": a named individual, or a named group acting as one (a party, a court, a dynasty). ' +
-    'Back: who they were — role, place, era — then why they matter in this text.',
+    'Back: who they were — role, place, era — and the one thing they did that this text leans on.',
   '- "event": a dated happening — a battle, treaty signing, election, discovery, ruling, law ' +
-    'passed. Back: the date first (as precise as the text gives it), then what happened and ' +
-    'why it mattered.',
+    'passed. Back: the date first (as precise as the text gives it), then what happened.',
   '- "document": a named text — a treaty, act, charter, constitution, paper, letter, speech, ' +
-    'ruling. Back: who issued or wrote it and when, then what it established or argued.',
-  '- "term": a technical term, named concept, doctrine, principle, or piece of jargon. Back: a ' +
-    'plain definition, then how this text uses it if that adds anything.',
+    'ruling. Back: who issued it and when, and what it established.',
+  '- "term": a technical term, named concept, doctrine, principle, or piece of jargon. Back: the ' +
+    'plain-language gist, then the precise statement of it.',
   '',
   'Relevance: an item must belong to the SUBJECT of the reading — what the course would test. ' +
     'Never the book\'s apparatus: the publisher or imprint (Sage, Routledge, Oxford University ' +
@@ -48,8 +47,15 @@ export const VOCAB_GUIDE = [
     'form the text uses ("Treaty of Westphalia" over "the treaty"). A date on its own is never ' +
     'an item — the event is, and the date goes on the back. Do not list a person, event or ' +
     'document that is merely mentioned in passing; list the ones the passage is about or ' +
-    'leans on. The back is 1-3 plain sentences that would still make sense months later with ' +
-    'no text at hand, and never restates the front.',
+    'leans on. The back is SHORT and still makes sense months later with no ' +
+    'text at hand, and never restates the front.',
+  '',
+  'The shape of a back, always: ONE sentence that says plainly what it is — the everyday gist ' +
+    'first, in words someone outside the field would follow, then the precise statement of it in ' +
+    'the same breath. Then AT MOST one more sentence, and only when there is a fact worth ' +
+    'carrying: a date, a mechanism, what it contrasts with, who is associated with it. Never a ' +
+    'third sentence. Forty-five words is the ceiling, and most items need half of that. No ' +
+    'preamble ("This refers to…"), no hedging, no restating the question.',
 ].join('\n');
 
 /**
@@ -69,36 +75,36 @@ export const VOCAB_EXAMPLES = [
         term: 'Magna Carta',
         kind: 'document',
         definition:
-          'The charter King John sealed at Runnymede in June 1215 under pressure from rebel barons. ' +
-          'It bound the king to the law and promised judgment by one\'s peers, the root of due process.',
+          'The deal the barons forced on the king, in writing: the charter John sealed at Runnymede in ' +
+          'June 1215, binding the crown to the law and promising judgment by one\'s peers.',
       },
       {
         term: 'King John',
         kind: 'person',
         definition:
-          'King of England (r. 1199–1216), whose conflict with his barons forced him to seal Magna Carta ' +
-          'in 1215; he had it annulled by the pope within weeks.',
+          'King of England (r. 1199–1216), forced by his barons to seal Magna Carta in 1215 — and it was ' +
+          'annulled at his request within weeks.',
       },
       {
         term: 'Robert Fitzwalter',
         kind: 'person',
         definition:
-          'Leader of the rebel barons who occupied London in 1215 and forced King John to negotiate ' +
-          'Magna Carta.',
+          'The baron who led the revolt: his occupation of London in 1215 is what forced John to ' +
+          'negotiate.',
       },
       {
         term: 'due process',
         kind: 'term',
         definition:
-          'The principle that the state may punish or imprison someone only by lawful procedure and ' +
-          'judgment. Later jurists traced it to Magna Carta\'s "lawful judgment of his peers" clause.',
+          'The state has to follow the rules before it can punish you — no imprisonment or penalty except ' +
+          'by lawful procedure and judgment. Later jurists traced it to Magna Carta.',
       },
       {
         term: 'First Barons\' War',
         kind: 'event',
         definition:
-          '1215–1217. The civil war between King John and the rebel barons that broke out after the ' +
-          'pope annulled Magna Carta.',
+          '1215–1217. The civil war between John and the rebel barons, fought once the pope annulled the ' +
+          'charter.',
       },
     ],
   },
@@ -113,29 +119,29 @@ export const VOCAB_EXAMPLES = [
         term: 'double helix',
         kind: 'term',
         definition:
-          'The structure of DNA: two strands wound around each other, held together by paired bases. ' +
-          'Proposed by Watson and Crick in 1953; the pairing explains how DNA copies itself.',
+          'Two strands twisted around each other like a spiral staircase — the structure of DNA, the ' +
+          'strands held together by paired bases. Watson and Crick proposed it in 1953.',
       },
       {
         term: 'Rosalind Franklin',
         kind: 'person',
         definition:
-          'X-ray crystallographer at King\'s College London whose diffraction images of DNA, ' +
-          'especially Photograph 51, were decisive evidence for the double helix.',
+          'X-ray crystallographer at King\'s College London whose DNA images, Photograph 51 above all, ' +
+          'were the decisive evidence for the double helix.',
       },
       {
         term: 'Photograph 51',
         kind: 'document',
         definition:
-          'Rosalind Franklin\'s 1952 X-ray diffraction image of DNA, whose X-shaped pattern revealed the ' +
-          'helical structure Watson and Crick built their 1953 model on.',
+          'Franklin\'s 1952 X-ray image of DNA: the X-shaped pattern in it is what showed the molecule is ' +
+          'a helix.',
       },
       {
         term: 'complementary base pairing',
         kind: 'term',
         definition:
-          'The rule that adenine pairs with thymine and guanine with cytosine across the two DNA strands, ' +
-          'so each strand specifies the other.',
+          'Each base has exactly one partner — adenine with thymine, guanine with cytosine — so one strand ' +
+          'dictates the other.',
       },
     ],
   },

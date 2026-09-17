@@ -25,9 +25,62 @@ export function emptySidecar(filePath = '') {
     conversations: [],
     quizzes: [],
     autoStudy: {},
+    // One rich-text notes sheet per reading; null until the reader opens the Notes tab.
+    noteSheet: null,
     // Per-reading study preferences; unset fields fall back to Settings.
     studyOptions: {},
   };
+}
+
+/**
+ * Auto-study used to highlight the page's key claims in yellow and write
+ * question cards about them. That half of it is gone, so a reading studied
+ * under the old behaviour is swept clean the first time it is opened: the
+ * fact highlights go, and the cards that hung off them go with them — a card
+ * whose sentence is no longer marked in the text has lost the thing that
+ * explained where it came from.
+ *
+ * Vocabulary is untouched, and so is anything the reader made themselves:
+ * only annotations and cards tagged by auto-study as facts are swept.
+ */
+function dropFacts(sidecar) {
+  const isFact = (tags) => Array.isArray(tags) && tags.includes('fact') && tags.includes('auto');
+
+  const doomed = new Set();
+  sidecar.annotations = sidecar.annotations.filter((annotation) => {
+    if (!isFact(annotation?.tags)) return true;
+    doomed.add(annotation.id);
+    return false;
+  });
+
+  sidecar.flashcards = sidecar.flashcards.filter(
+    (card) => !isFact(card?.tags) && !(card?.annotationId && doomed.has(card.annotationId))
+  );
+
+  // The per-reading card cap went with them.
+  if (sidecar.studyOptions && typeof sidecar.studyOptions === 'object') {
+    delete sidecar.studyOptions.cardsPerPage;
+  }
+
+  return sidecar;
+}
+
+/**
+ * Auto-study's vocabulary is green, and was blue for a while before that. A
+ * reading studied in between carries blue highlights that no new run would
+ * make, so the colour is brought forward with the reading: every highlight
+ * auto-study made for a vocabulary term is green, whenever it was made.
+ *
+ * Only auto-study's own marks are touched. A colour the reader chose is
+ * theirs, including on a word that happens to be vocabulary.
+ */
+function greenVocabulary(sidecar) {
+  for (const annotation of sidecar.annotations) {
+    const tags = annotation?.tags;
+    if (!Array.isArray(tags) || !tags.includes('vocab') || !tags.includes('auto')) continue;
+    if (annotation.color !== 'green') annotation.color = 'green';
+  }
+  return sidecar;
 }
 
 /** Bring older sidecars forward and guarantee every collection exists. */
@@ -53,6 +106,12 @@ function migrate(data, filePath) {
     merged.studyOptions && typeof merged.studyOptions === 'object' && !Array.isArray(merged.studyOptions)
       ? merged.studyOptions
       : {};
+  // The renderer normalizes the sheet shape; here we just guarantee the key
+  // exists so older sidecars don't read as missing.
+  if (merged.noteSheet !== null && typeof merged.noteSheet !== 'object') merged.noteSheet = null;
+
+  dropFacts(merged);
+  greenVocabulary(merged);
 
   return merged;
 }

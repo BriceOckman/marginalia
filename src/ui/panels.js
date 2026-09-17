@@ -5,14 +5,14 @@ import {
   removeAnnotation,
   updateFlashcard,
   removeFlashcard,
-  getCardsPerPage,
-  setCardsPerPage,
   getSectionSummary,
   getConversation,
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator } from '../util.js';
-import { filterCards, markSegments } from '../cardsearch.js';
-import { CARD_CHOICES, labelForCards, describeCards, resolveCards, isOverridden } from '../cardcount.js';
+import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
+import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
+import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
+import { openLabelMenu } from './labelmenu.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -27,11 +27,27 @@ function emptyState(title, body) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Notes                                                               */
+/* Highlights (annotations)                                                */
 /* ------------------------------------------------------------------ */
 
-export function renderNotes(host, app) {
+/**
+ * The highlight whose note is being written, and what has been written into
+ * it so far.
+ *
+ * This panel rebuilds itself from scratch on every store emit, and making a
+ * highlight emits twice — once for the annotation, once for the debounced
+ * "saved" that follows it being written to disk. Pressing Note on a fresh
+ * highlight therefore opened the box and then, a fraction of a second later,
+ * a redraw took it away again along with whatever had been typed. So the
+ * panel remembers the box across a rebuild and puts it back.
+ */
+let openNote = null; // { id, draft }
+
+export function renderHighlights(host, app) {
   const annotations = [...(state.sidecar?.annotations ?? [])].sort(compareAnnotations);
+  // Whether the reader was typing in the note box, so the caret can go back
+  // where it was rather than being handed to the document.
+  const wasTyping = host.contains(document.activeElement) && document.activeElement?.tagName === 'TEXTAREA';
   host.replaceChildren();
 
   host.append(studyHeader(app));
@@ -51,6 +67,21 @@ export function renderNotes(host, app) {
   for (const annotation of annotations) {
     host.append(noteCard(annotation, app));
   }
+
+  restoreNoteEditor(host, annotations, app, wasTyping);
+}
+
+/** Put the note box back after a rebuild, with its draft and its caret. */
+function restoreNoteEditor(host, annotations, app, wasTyping) {
+  if (!openNote) return;
+  const annotation = annotations.find((item) => item.id === openNote.id);
+  const card = host.querySelector(`.anno[data-id="${openNote.id}"]`);
+  if (!annotation || !card) {
+    // The highlight it belonged to is gone (deleted, or a different reading).
+    openNote = null;
+    return;
+  }
+  openNoteEditor(card, annotation, app, { draft: openNote.draft, focus: wasTyping });
 }
 
 /** Coverage, controls, and the colour legend for the auto-study pass. */
@@ -71,20 +102,6 @@ function studyHeader(app) {
   const controls = el(
     'div',
     { style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;' },
-    el('button', {
-      class: `tag vocab${state.hlLayers.vocab ? '' : ' is-off'}`,
-      text: 'vocab',
-      title: state.hlLayers.vocab ? 'Hide vocabulary highlights on the page' : 'Show vocabulary highlights on the page',
-      'aria-pressed': String(state.hlLayers.vocab),
-      onclick: () => app.toggleHighlightLayer('vocab'),
-    }),
-    el('button', {
-      class: `tag fact${state.hlLayers.fact ? '' : ' is-off'}`,
-      text: 'fact',
-      title: state.hlLayers.fact ? 'Hide fact highlights on the page' : 'Show fact highlights on the page',
-      'aria-pressed': String(state.hlLayers.fact),
-      onclick: () => app.toggleHighlightLayer('fact'),
-    }),
     el('span', { style: 'font-size:11px;color:var(--text-faint);', text: coverage }),
     el('div', { style: 'flex:1' }),
     app.autoStudy?.isRunning()
@@ -97,7 +114,7 @@ function studyHeader(app) {
       : el('button', {
           class: 'btn',
           text: done ? 'Study the rest' : 'Study document',
-          title: 'Highlight vocabulary (green, with cards) and key facts (yellow) on every unstudied page',
+          title: 'Highlight the vocabulary, with a card for each term, on every unstudied page',
           onclick: () => app.studyDocument(),
         }),
     deferred > 0 && !app.autoStudy?.isRunning()
@@ -118,46 +135,7 @@ function studyHeader(app) {
       : null
   );
 
-  return el('div', { style: 'margin-bottom:12px;' }, controls, cardCountPicker(app));
-}
-
-/**
- * How many question cards a page should get. Changing it here applies to the
- * open reading only, and takes effect on the next page studied — so raising it
- * and pressing Retry is how you get more cards on a page you already have.
- */
-export function cardCountPicker(app) {
-  const override = getCardsPerPage();
-  const fallback = app.settings?.autoStudyMaxCards;
-  const current = resolveCards({ override, fallback });
-
-  const select = el('select', { class: 'card-count-select', 'aria-label': 'Question cards per page' });
-  for (const count of CARD_CHOICES) {
-    select.append(el('option', { value: String(count), text: labelForCards(count), selected: count === current }));
-  }
-  select.addEventListener('change', () => {
-    setCardsPerPage(Number(select.value));
-    app.render();
-  });
-
-  return el(
-    'div',
-    { class: 'card-count-row' },
-    el('label', { class: 'card-count-label', text: 'Question cards per page' }),
-    select,
-    isOverridden({ override, fallback })
-      ? el('button', {
-          class: 'link-btn',
-          text: 'Use default',
-          title: 'Follow the Settings default again for this reading',
-          onclick: () => {
-            setCardsPerPage(null);
-            app.render();
-          },
-        })
-      : null,
-    el('div', { class: 'card-count-hint', text: describeCards({ override, fallback }) })
-  );
+  return el('div', { style: 'margin-bottom:12px;' }, controls);
 }
 
 /**
@@ -230,6 +208,7 @@ function noteCard(annotation, app) {
     'div',
     {
       class: `anno${isActive ? ' is-active' : ''}`,
+      'data-id': annotation.id,
       onclick: () => app.focusAnnotation(annotation.id),
     },
     swatch,
@@ -241,9 +220,7 @@ function noteCard(annotation, app) {
   }
 
   const meta = el('div', { class: 'anno-meta' });
-  for (const tag of annotation.tags ?? []) {
-    if (tag === 'vocab' || tag === 'fact') meta.append(el('span', { class: `tag ${tag}`, text: tag }));
-  }
+  meta.append(typeChip(annotation, app));
   if (annotation.pageLabel) meta.append(el('span', { text: annotation.pageLabel }));
   meta.append(el('span', { text: relativeTime(annotation.createdAt) }));
   if (status === 'missing') {
@@ -289,14 +266,24 @@ function linkButton(label, onClick, extra = '') {
   return el('button', { class: `link-btn ${extra}`, text: label, onclick: onClick });
 }
 
-function openNoteEditor(card, annotation, app) {
+/**
+ * @param opts.draft  text to put in the box instead of the stored note (a
+ *                    draft being restored after a rebuild)
+ * @param opts.focus  whether to put the caret in the box
+ */
+function openNoteEditor(card, annotation, app, { draft = null, focus = true } = {}) {
   const existing = card.querySelector('.note-editor');
   if (existing) {
     existing.remove();
+    openNote = null;
     return;
   }
   const textarea = el('textarea', { rows: 3, placeholder: 'Your note…' });
-  textarea.value = annotation.note ?? '';
+  textarea.value = draft ?? annotation.note ?? '';
+  openNote = { id: annotation.id, draft: textarea.value };
+  textarea.addEventListener('input', () => {
+    openNote = { id: annotation.id, draft: textarea.value };
+  });
   const editor = el(
     'div',
     { class: 'note-editor', style: 'margin-top:8px;padding-left:9px;' },
@@ -309,6 +296,7 @@ function openNoteEditor(card, annotation, app) {
         text: 'Cancel',
         onclick: (event) => {
           event.stopPropagation();
+          openNote = null;
           editor.remove();
         },
       }),
@@ -317,6 +305,9 @@ function openNoteEditor(card, annotation, app) {
         text: 'Save',
         onclick: (event) => {
           event.stopPropagation();
+          // Cleared before the redraw, or the box would be restored onto the
+          // note it just saved.
+          openNote = null;
           updateAnnotation(annotation.id, { note: textarea.value.trim() });
           app.refreshHighlights();
         },
@@ -325,7 +316,11 @@ function openNoteEditor(card, annotation, app) {
   );
   editor.addEventListener('click', (event) => event.stopPropagation());
   card.append(editor);
-  textarea.focus();
+  if (focus) {
+    textarea.focus();
+    // A restored draft keeps the caret at the end, where the typing stopped.
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -395,7 +390,8 @@ export function markedText(text, tokens) {
 }
 
 export function renderCards(host, app) {
-  const all = state.sidecar?.flashcards ?? [];
+  // Newest first: a card just made is at the top, where the reader is looking.
+  const all = newestFirst(state.sidecar?.flashcards ?? []);
   const query = app.cardSearch ?? '';
   const { cards, tokens, active } = filterCards(all, query);
 
@@ -504,12 +500,85 @@ function editableFace(card, field, placeholder, tokens = []) {
   return node;
 }
 
-const CARD_KINDS = new Set(['person', 'event', 'document', 'term', 'fact']);
-
-/** A small label for what kind of card this is, read from its tags. */
+/**
+ * A small label for what kind of card this is: one of auto-study's four, or a
+ * word the reader chose. Read-only — the folder's deck uses this one.
+ */
 export function kindChip(card) {
-  const kind = (card.tags ?? []).find((tag) => CARD_KINDS.has(tag));
-  return kind ? el('span', { class: `card-kind is-${kind}`, text: kind }) : null;
+  const label = labelOf(card);
+  if (!label) return null;
+  return el('span', { class: `card-kind ${isKnownLabel(label) ? `is-${label}` : 'is-own'}`, text: label });
+}
+
+/**
+ * The same chip on a card in the reader, where it is a button: clicking it
+ * opens the picker. An unlabelled card shows a faint "+ label" instead, so
+ * the labelled ones read exactly as they did before.
+ */
+function labelPicker(card, app) {
+  const label = labelOf(card);
+  const chip = el('button', {
+    class: label
+      ? `card-kind card-kind-btn ${isKnownLabel(label) ? `is-${label}` : 'is-own'}`
+      : 'card-kind card-kind-btn is-unset',
+    type: 'button',
+    text: label ?? '+ label',
+    title: label ? `Labelled “${label}” — click to change it` : 'Say what kind of thing this card is about',
+  });
+  chip.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openLabelMenu(chip, { current: label, quick: KNOWN_LABELS }, (next) => {
+      updateFlashcard(card.id, { tags: withLabel(card.tags, next) });
+      app.render();
+    });
+  });
+  return chip;
+}
+
+/**
+ * What this highlight is: one chip, showing its type in the type's own color.
+ *
+ * Clicking it offers the three the app knows — vocab, key point, quote — the
+ * types you have named yourself in this reading, and a box for a new one.
+ * Choosing repaints the highlight, because the type IS the color: a passage
+ * that stops being vocabulary stops being green.
+ */
+function typeChip(annotation, app) {
+  const type = typeOf(annotation);
+  const chip = el('button', {
+    class: `hl-type${type ? '' : ' is-unset'}`,
+    type: 'button',
+    'data-color': type ? colorOfType(type) : '',
+    text: type ?? '+ type',
+    title: type ? `A ${type} highlight — click to change it` : 'Say what this highlight is',
+  });
+
+  chip.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openLabelMenu(
+      chip,
+      {
+        current: type,
+        quick: [
+          ...HIGHLIGHT_TYPES.map((item) => item.label),
+          ...customTypesUsed(state.sidecar?.annotations ?? []),
+        ].filter((label, index, all) => all.indexOf(label) === index),
+        placeholder: 'or your own…',
+        swatch: true,
+      },
+      (next) => {
+        updateAnnotation(annotation.id, typePatch(annotation.tags, next));
+        app.refreshHighlights?.() ?? app.render();
+      }
+    );
+  });
+  return chip;
+}
+
+function colorOfType(type) {
+  return isBuiltInType(type)
+    ? HIGHLIGHT_TYPES.find((item) => item.label === type).color
+    : 'pink';
 }
 
 function cardItem(card, app, tokens = []) {
@@ -547,7 +616,7 @@ function cardItem(card, app, tokens = []) {
         })
       : null,
     el('div', { style: 'flex:1' }),
-    kindChip(card),
+    labelPicker(card, app),
     card.source ? el('span', { style: 'font-size:11px;color:var(--text-faint);', text: card.source }) : null,
     el('button', {
       class: 'link-btn danger',

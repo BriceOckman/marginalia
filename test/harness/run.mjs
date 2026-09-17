@@ -255,10 +255,6 @@ for (const mode of ['pdf', 'html', 'scan']) {
       );
     }
   }
-  if (mode === 'pdf') {
-    const picker = await page.$('.card-count-demo .card-count-row');
-    if (picker) await picker.screenshot({ path: path.join(build, 'harness-card-count.png') }).catch(() => {});
-  }
   await page.screenshot({ path: path.join(build, `harness-${mode}.png`), fullPage: false });
   if (mode === 'html') await realMouseChecks(page, partial.interactive, result);
   if (mode === 'scan') {

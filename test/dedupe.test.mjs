@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 
 import { createDuplicateIndex, coveredSubjects, containment, cardSignature } from '../src/dedupe.js';
 import { normalizeFront, contentTokens, anchorTokens } from '../src/textkey.js';
+import { isConcise, countSentences } from '../electron/lib/cardtext.js';
 import {
   isPublishingNoise,
   isOffSubject,
-  isNoiseQuote,
   filterVocabulary,
-  filterFacts,
 } from '../electron/lib/relevance.js';
 
 /* ---------------- keys and tokens ---------------- */
@@ -175,23 +174,42 @@ test('filterVocabulary keeps the reading and reports what it dropped and why', (
   ]);
 });
 
-test('a copyright line is not a key fact', () => {
-  assert.ok(isNoiseQuote('Copyright © 2019 by SAGE Publications, Inc. All rights reserved.'));
-  assert.ok(isNoiseQuote('Printed in the United States of America.'));
-  assert.ok(!isNoiseQuote('Turnout among voters under 30 rose by nine points in 2018.'));
-
-  const { kept, dropped } = filterFacts([
-    { quote: 'All rights reserved. No part of this book may be reproduced.', cards: [] },
-    { quote: 'Turnout among voters under 30 rose by nine points in 2018.', cards: [{ front: 'x', back: 'y' }] },
-  ]);
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0].cards.length, 1, 'a kept fact keeps its cards');
-  assert.equal(dropped.length, 1);
-});
-
 test('cardSignature exposes the three things the index compares on', () => {
   const signature = cardSignature({ front: 'Super PACs', back: 'Unlimited independent spending since 2010.' });
   assert.equal(signature.key, 'super pac');
   assert.ok(signature.tokens.has('spending'));
   assert.ok(signature.anchors.has('2010'));
+});
+
+/* ------------------------------------------------------------------ */
+/* A card back is read in seconds: the length backstop                 */
+/* ------------------------------------------------------------------ */
+
+test('a back of a sentence or two passes, however dense', () => {
+  assert.ok(
+    isConcise(
+      'Two levels of government share power, each with a sphere of its own — formally, authority ' +
+        'is divided between a national government and regional units, neither able to abolish the ' +
+        "other's. In the US that division dates from 1787."
+    )
+  );
+  assert.ok(isConcise('King of England (r. 1199–1216), forced by his barons to seal Magna Carta in 1215.'));
+  assert.ok(isConcise(''), 'an empty back is not the length check’s problem');
+});
+
+test('an abbreviation is not a sentence end', () => {
+  assert.equal(countSentences('King of England (r. 1199–1216), who sealed Magna Carta.'), 1);
+  assert.equal(countSentences('Adenine pairs with thymine, cf. guanine with cytosine.'), 1);
+  assert.equal(countSentences('A rule of pairing. It explains replication.'), 2);
+});
+
+test('a back that rambles is caught, by length or by sentence count', () => {
+  assert.ok(
+    !isConcise(
+      'A system in which power is divided. It has many features. Scholars have debated it for a ' +
+        'long time. There are several schools of thought on the question.'
+    ),
+    'four sentences is a ramble whatever they say'
+  );
+  assert.ok(!isConcise(Array.from({ length: 70 }, () => 'word').join(' ')), 'sixty-odd words is over the ceiling');
 });

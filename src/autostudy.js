@@ -1,11 +1,15 @@
 /**
  * Auto-study: as each unit of a document (a PDF page, or a section of an
  * HTML/DOCX document) becomes available, ask the model for the vocabulary
- * worth learning and the facts worth remembering, then:
+ * worth learning — the people, events, documents and terms — and give each
+ * one a green highlight at its first occurrence and a flashcard (term on the
+ * front, definition on the back).
  *
- *   - vocabulary  → green highlight at its first occurrence + a flashcard
- *                   (term on the front, definition on the back)
- *   - facts       → yellow highlight of the verbatim span
+ * It used to mark the page's key claims in yellow as well and write question
+ * cards about them. That is gone: two colors of machine markup left the page
+ * hard to read, and the questions were about understanding, which is the part
+ * worth writing yourself — in the notes sheet, where the passage can be quoted
+ * under the page it came from.
  *
  * Units are processed one at a time (free models are rate-limited), each is
  * recorded in the sidecar so it's never re-studied, and terms are deduped
@@ -27,11 +31,9 @@ import {
   persistNow,
 } from './store.js';
 import { findPhrase, selectorFromText } from './anchor/text.js';
-import { resolveCards } from './cardcount.js';
 import { createDuplicateIndex, coveredSubjects } from './dedupe.js';
 
 export const VOCAB_COLOR = 'green';
-export const FACT_COLOR = 'yellow';
 
 /**
  * Hard ceiling per unit, covering OCR plus the model round trip. The model
@@ -52,11 +54,6 @@ export function openDocumentTarget() {
   return {
     enabled: () => Boolean(state.doc && state.settings?.autoStudy && state.settings?.hasApiKey),
     docTitle: () => state.doc.name,
-    maxCards: () =>
-      resolveCards({
-        override: state.sidecar?.studyOptions?.cardsPerPage,
-        fallback: state.settings?.autoStudyMaxCards,
-      }),
     coverage: () =>
       coveredSubjects([
         ...(state.sidecar?.flashcards ?? []),
@@ -97,9 +94,8 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
 
   /**
    * Everything the deck already covers, as one index: the cards, plus the
-   * vocabulary highlights (whose term is the card front) and the fact
-   * highlights (whose quote is the claim). Built fresh for each page, so a
-   * card written two pages ago is already in it.
+   * vocabulary highlights, whose term is the card front. Built fresh for each
+   * page, so a card written two pages ago is already in it.
    */
   function existingIndex() {
     const cards = [];
@@ -118,20 +114,9 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
       if (!exact) continue;
       if (annotation.tags?.includes('vocab')) {
         cards.push({ id: annotation.id, front: exact, back: annotation.note ?? '', kind: 'term' });
-      } else if (annotation.tags?.includes('fact')) {
-        // A fact highlight has no front; its quote is the claim.
-        cards.push({ id: annotation.id, front: '', back: exact, kind: 'quote' });
       }
     }
     return createDuplicateIndex(cards);
-  }
-
-  function existingQuotes() {
-    const quotes = new Set();
-    for (const annotation of studyTarget.annotations()) {
-      quotes.add(annotation.selector.exact.replace(/\s+/g, ' ').trim().toLowerCase());
-    }
-    return quotes;
   }
 
   /**
@@ -140,13 +125,10 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
    */
   function apply(unit, items, text) {
     const index = existingIndex();
-    const quotes = existingQuotes();
     const windowStart = unit.window?.start ?? 0;
     const windowEnd = unit.window?.end ?? text.length;
     const slice = text.slice(windowStart, windowEnd);
     let vocab = 0;
-    let facts = 0;
-    let cards = 0;
     let duplicates = 0;
 
     for (const { term, definition, kind = 'term' } of items.vocabulary) {
@@ -182,64 +164,10 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
       vocab += 1;
     }
 
-    for (const { quote, cards: factCards = [] } of items.facts) {
-      const hit = findPhrase(slice, quote);
-      if (!hit) continue; // a sentence that isn't in the text takes its cards with it
-      const start = windowStart + hit.start;
-      const end = windowStart + hit.end;
-      const selector = selectorFromText(text, start, end);
-      const key = selector.exact.replace(/\s+/g, ' ').trim().toLowerCase();
-      if (quotes.has(key)) continue;
-      // A sentence on this page that makes the same claim as one already
-      // highlighted elsewhere: skip it, and its cards with it.
-      if (index.has({ front: '', back: selector.exact }, { kinds: ['quote'] })) {
-        duplicates += 1;
-        continue;
-      }
-      const annotation = studyTarget.addAnnotation({
-        scope: unit.scope,
-        selector,
-        color: FACT_COLOR,
-        note: '',
-        pageLabel: unit.label,
-        tags: ['fact', 'auto'],
-      });
-      quotes.add(key);
-      index.add({ id: annotation.id, front: '', back: selector.exact, kind: 'quote' });
-      facts += 1;
-
-      // The fact's Q/A cards, each linked to the sentence it came from.
-      for (const card of factCards) {
-        const front = String(card.front ?? '').trim();
-        const back = String(card.back ?? '').trim();
-        if (!front || !back) continue;
-        // The four-cards-about-one-projection case: a different question
-        // resting on the same claim is still the same card.
-        // Compared against cards and terms only: a card is nearly always
-        // contained in the sentence it was written from.
-        if (index.has({ front, back }, { kinds: ['card', 'term'] })) {
-          duplicates += 1;
-          continue;
-        }
-        studyTarget.addFlashcard({
-          front,
-          back,
-          annotationId: annotation.id,
-          source: unit.label ?? '',
-          tags: ['fact', 'auto'],
-        });
-        index.add({ front, back, kind: 'card' });
-        cards += 1;
-      }
-    }
-
     return {
       vocab,
-      facts,
-      cards,
       duplicates,
       missedVocab: items.vocabulary.length - vocab,
-      missedFacts: items.facts.length - facts,
     };
   }
 
@@ -253,7 +181,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
     if (!isCurrentAttempt(unit, token, mySession)) return null;
     if (!text || text.replace(/\s+/g, '').length < 80) {
       studyTarget.markStudied(unit.key, { skipped: 'too short' });
-      return { vocab: 0, facts: 0, cards: 0, duplicates: 0 };
+      return { vocab: 0, duplicates: 0 };
     }
 
     const windowStart = unit.window?.start ?? 0;
@@ -264,8 +192,6 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
       docTitle: studyTarget.docTitle(),
       unitLabel: unit.label ?? unit.key,
       text: unitText,
-      // This reading's own choice when it has one, else the Settings default.
-      maxCards: studyTarget.maxCards(),
       // Cheapest deduplication of all: tell the model what the deck already
       // covers so it proposes something new instead of repeats we discard.
       covered: studyTarget.coverage(),
@@ -279,15 +205,9 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
       label: unit.label,
       model: items.model,
       vocab: result.vocab,
-      facts: result.facts,
-      cards: result.cards,
       duplicates: result.duplicates || undefined,
       subject: items.subject || undefined,
-      proposed: {
-        vocab: items.vocabulary.length,
-        facts: items.facts.length,
-        cards: items.facts.reduce((sum, fact) => sum + (fact.cards?.length ?? 0), 0),
-      },
+      proposed: { vocab: items.vocabulary.length },
       offSubject: items.offSubject?.length || undefined,
       droppedCards: items.droppedCards || undefined,
       truncated: items.truncated || undefined,
@@ -314,7 +234,7 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
     if (running) return;
     running = true;
     const mySession = session;
-    const totals = { vocab: 0, facts: 0, cards: 0, duplicates: 0, units: 0 };
+    const totals = { vocab: 0, duplicates: 0, units: 0 };
     let failed = 0;
     let consecutiveFailures = 0;
     let stoppedBy = null;
@@ -345,8 +265,6 @@ export function createAutoStudy({ onStatus, onChange, unitTimeoutMs = UNIT_TIMEO
           const result = await withTimeout(studyOne(unit, mySession, token), unit);
           if (result) {
             totals.vocab += result.vocab;
-            totals.facts += result.facts;
-            totals.cards += result.cards ?? 0;
             totals.duplicates += result.duplicates ?? 0;
             totals.units += 1;
             consecutiveFailures = 0;

@@ -8,14 +8,10 @@ export const state = {
   settings: null,
   activeAnnotationId: null,
   tab: 'summary',
+  /** Whether the notes sheet has the right side of the reader. Session-scoped. */
+  notesOpen: false,
   saving: false,
   dirty: false,
-  /**
-   * Notes-tab toggles for the highlight fills painted on the document.
-   * Turning a layer off hides its fills; the known-term underlines always
-   * paint regardless. Session-scoped, not stored in the sidecar.
-   */
-  hlLayers: { vocab: true, fact: true },
 };
 
 export function subscribe(fn) {
@@ -241,24 +237,6 @@ export function removeQuiz(id) {
 /* ---------------- auto-study ledger ---------------- */
 
 /** Studied means it completed. A recorded failure stays retryable. */
-/* ---------------- per-reading study options ---------------- */
-
-/** The open reading's own card-per-page setting, or null when it follows Settings. */
-export function getCardsPerPage() {
-  const value = state.sidecar?.studyOptions?.cardsPerPage;
-  return value === null || value === undefined ? null : value;
-}
-
-/** Set it, or pass null to go back to following the Settings default. */
-export function setCardsPerPage(count) {
-  if (!state.sidecar) return null;
-  state.sidecar.studyOptions = state.sidecar.studyOptions ?? {};
-  if (count === null) delete state.sidecar.studyOptions.cardsPerPage;
-  else state.sidecar.studyOptions.cardsPerPage = count;
-  persist();
-  emit('studyOptions');
-  return count;
-}
 
 export function isStudied(key) {
   const entry = state.sidecar?.autoStudy?.[key];
@@ -383,13 +361,15 @@ export function getConversation(key) {
 export function upsertConversation(key, { annotationId = null, passage = '', messages }) {
   let conversation = getConversation(key);
   if (!conversation) {
+    const now = new Date().toISOString();
     conversation = {
       id: uid('cv'),
       key,
       annotationId,
       passage,
       messages: [],
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
     state.sidecar.conversations.push(conversation);
   }
@@ -398,4 +378,205 @@ export function upsertConversation(key, { annotationId = null, passage = '', mes
   persist();
   emit('conversations');
   return conversation;
+}
+
+/* ---------------- note sheets ---------------- */
+
+/**
+ * One notes sheet per reading: a single continuous rich-text document, the way
+ * a page in a word processor is. An earlier shape cut the sheet into one
+ * editor per page; this keeps one flow and instead attributes each block to
+ * the place in the reading it was written at — page 4 of a PDF, or the heading
+ * in view in an HTML/DOCX reading, which has no pages.
+ *
+ * A block carries that place as data-mark, and the first block of a run
+ * carries the label to print in the margin as data-gutter. The gutter is drawn
+ * from that attribute in CSS, so there is nothing to measure and nothing to
+ * keep in sync with the text.
+ *
+ * noteSheet: {
+ *   updatedAt: iso,
+ *   html: '<p data-mark="page:4" data-gutter="p. 4">…</p><p data-mark="page:4">…</p>',
+ *   quotes: [ { id, text, scope, selector } ],
+ *   marks: { 'page:4': 'p. 4' },  // label per mark, so a block keeps its label
+ *                                 // even after the reading is reflowed
+ * }
+ *
+ * Saves deliberately do not emit: the editor autosaves on every keystroke, and
+ * an emit would re-render the sheet from under the caret. The debounced
+ * persist() still emits 'saved' once the write lands, and the sheet render is
+ * idempotent so that redraw is a no-op.
+ */
+
+const BLOCK_TAGS = 'p|h1|h2|h3|ul|ol|li|blockquote|figure|div';
+
+function escapeAttr(value) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+/** Put a mark and its margin label on the first block of a run of HTML. */
+function stampFirstBlock(html, mark, label) {
+  const trimmed = String(html ?? '').trim();
+  if (!trimmed) return '';
+  const attrs = ` data-mark="${escapeAttr(mark)}" data-gutter="${escapeAttr(label)}"`;
+  const open = new RegExp(`^<(${BLOCK_TAGS})(\\s|>)`, 'i').exec(trimmed);
+  if (!open) return `<p${attrs}>${trimmed}</p>`;
+  const cut = 1 + open[1].length;
+  return `${trimmed.slice(0, cut)}${attrs}${trimmed.slice(cut)}`;
+}
+
+/**
+ * Fold the older page-sectioned shape into one document. Each section becomes
+ * a run of blocks whose first block carries the section's page label, so a
+ * sheet written before this change keeps every note under the page it was
+ * taken on.
+ */
+function fromSections(sections) {
+  const ordered = [...sections]
+    .filter((section) => section && typeof section === 'object')
+    .sort((a, b) => (a.page ?? Number.MAX_SAFE_INTEGER) - (b.page ?? Number.MAX_SAFE_INTEGER));
+
+  const parts = [];
+  const quotes = [];
+  const marks = {};
+
+  for (const section of ordered) {
+    const page = typeof section.page === 'number' ? section.page : null;
+    const mark = page != null ? `page:${page}` : 'sheet';
+    const label = String(section.pageLabel ?? (page != null ? `p. ${page}` : 'Notes'));
+    marks[mark] = label;
+    const stamped = stampFirstBlock(section.html, mark, label);
+    if (stamped) parts.push(stamped);
+    if (Array.isArray(section.quotes)) quotes.push(...section.quotes);
+  }
+
+  return { html: parts.join(''), quotes, marks };
+}
+
+function cleanQuotes(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((quote) => quote && typeof quote === 'object' && quote.id && quote.scope && quote.selector)
+    .map((quote) => ({
+      id: String(quote.id),
+      text: String(quote.text ?? ''),
+      scope: String(quote.scope),
+      selector: quote.selector,
+    }));
+}
+
+function cleanMarks(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [mark, label] of Object.entries(raw)) {
+    if (typeof label === 'string' && label) out[String(mark)] = label;
+  }
+  return out;
+}
+
+/** Bring a stored sheet (any older shape included) into the current one. Pure. */
+export function normalizeNoteSheet(raw) {
+  const legacy = typeof raw?.html !== 'string' && Array.isArray(raw?.sections);
+  const base = legacy ? fromSections(raw.sections) : null;
+
+  return {
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : null,
+    html: base ? base.html : typeof raw?.html === 'string' ? raw.html : '',
+    quotes: cleanQuotes(base ? base.quotes : raw?.quotes),
+    marks: cleanMarks(base ? base.marks : raw?.marks),
+  };
+}
+
+/** The open reading's sheet, normalizing the container when it is missing. */
+export function getNoteSheet() {
+  if (!state.sidecar) return null;
+  state.sidecar.noteSheet = normalizeNoteSheet(state.sidecar.noteSheet);
+  return state.sidecar.noteSheet;
+}
+
+/** Drop quote metadata whose figure was deleted from the text. */
+function pruneQuotes(sheet) {
+  const ids = new Set([...sheet.html.matchAll(/data-quote-id="([^"]+)"/g)].map((match) => match[1]));
+  sheet.quotes = sheet.quotes.filter((quote) => ids.has(quote.id));
+}
+
+/** Replace the sheet's text (already sanitized by the caller). */
+export function saveNoteSheet(html) {
+  const sheet = getNoteSheet();
+  if (!sheet) return null;
+  sheet.html = String(html ?? '');
+  pruneQuotes(sheet);
+  sheet.updatedAt = new Date().toISOString();
+  persist();
+  return sheet;
+}
+
+/** Remember what a mark is called, so its blocks keep their margin label. */
+export function rememberNoteMark(mark, label) {
+  const sheet = getNoteSheet();
+  if (!sheet || !mark || !label) return null;
+  if (sheet.marks[mark] === label) return sheet.marks[mark];
+  sheet.marks[mark] = String(label);
+  persist();
+  return sheet.marks[mark];
+}
+
+/** Attach a document passage as a linked quote; returns the quote id. */
+export function addNoteQuote({ text, scope, selector }) {
+  const sheet = getNoteSheet();
+  if (!sheet || !scope || !selector) return null;
+  const quote = { id: uid('nq'), text: String(text ?? ''), scope: String(scope), selector };
+  sheet.quotes.push(quote);
+  sheet.updatedAt = new Date().toISOString();
+  persist();
+  return quote.id;
+}
+
+export function getNoteQuote(id) {
+  return getNoteSheet()?.quotes.find((quote) => quote.id === id) ?? null;
+}
+
+/**
+ * Split a sheet's text at its margin labels: [{ label, html }], one entry per
+ * run of blocks that share a label. Pure — the folder view and the sheet's own
+ * outline both read it.
+ */
+export function noteSheetRuns(html) {
+  const text = String(html ?? '');
+  const open = new RegExp(`<(?:${BLOCK_TAGS})\\b[^>]*\\bdata-gutter="([^"]*)"[^>]*>`, 'gi');
+  const runs = [];
+  let label = null;
+  let start = 0;
+  let match;
+
+  while ((match = open.exec(text))) {
+    if (match.index > start) runs.push({ label, html: text.slice(start, match.index) });
+    label = match[1] ? match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&') : null;
+    start = match.index;
+  }
+  runs.push({ label, html: text.slice(start) });
+  return runs.filter((run) => stripTags(run.html));
+}
+
+function stripTags(html) {
+  return String(html ?? '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Plain-text preview of a sheet for the folder view: [{ pageLabel, snippet }]. Pure. */
+export function summarizeNoteSheet(noteSheet, maxChars = 220) {
+  const sheet = normalizeNoteSheet(noteSheet);
+  const out = [];
+  for (const run of noteSheetRuns(sheet.html)) {
+    const text = stripTags(run.html);
+    if (!text) continue;
+    out.push({
+      pageLabel: run.label ?? 'Notes',
+      snippet: text.length > maxChars ? `${text.slice(0, maxChars).trimEnd()}…` : text,
+    });
+  }
+  return out;
 }
