@@ -77,4 +77,20 @@ contextBridge.exposeInMainWorld('api', {
     read: () => call('bgjobs:read'),
     write: (jobs) => call('bgjobs:write', jobs),
   },
+
+  // Quiz builds run detached in the main process; progress and completion
+  // arrive as events. Each on* returns an unsubscribe function.
+  quiz: {
+    start: (spec) => call('quiz:start', spec),
+    cancel: (jobId) => call('quiz:cancel', jobId),
+    onProgress: (cb) => subscribe('quiz:progress', cb),
+    onDone: (cb) => subscribe('quiz:done', cb),
+  },
 });
+
+/** Listen for a main-process event; returns an unsubscribe function. */
+function subscribe(channel, cb) {
+  const fn = (_event, payload) => cb(payload);
+  ipcRenderer.on(channel, fn);
+  return () => ipcRenderer.removeListener(channel, fn);
+}
