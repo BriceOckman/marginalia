@@ -76,7 +76,7 @@ import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
 import { previewQuiz, scoreAttempt } from './quiz.js';
 import { planQuiz } from './quizplan.js';
-import { dedupAppend, summarizeFolderAdd } from './folderfiles.js';
+import { dedupAppend, summarizeFolderAdd, summarizeLibraryAdd } from './folderfiles.js';
 import { openSettings } from './ui/settings.js';
 import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
@@ -1930,10 +1930,37 @@ async function open(sourcePath) {
   }
 }
 
+/**
+ * Import files from the front page's dropzone or file picker. A single file
+ * behaves as before (it opens); several are all imported and the library
+ * screen stays up with a summary, so a whole stack of documents can be
+ * dropped at once.
+ */
+async function importFromLibrary(sourcePaths) {
+  const paths = [...new Set((sourcePaths ?? []).filter(Boolean))];
+  if (paths.length === 0) return;
+  if (paths.length === 1) return open(paths[0]);
+  const failed = [];
+  let added = 0;
+  let alreadyImported = 0;
+  for (const sourcePath of paths) {
+    try {
+      const entry = await window.api.importDocument(sourcePath);
+      if (entry.alreadyImported) alreadyImported += 1;
+      else added += 1;
+    } catch (err) {
+      failed.push({ path: sourcePath, error: err?.message ?? String(err) });
+    }
+  }
+  await renderLibrary();
+  const { text, kind, ms } = summarizeLibraryAdd({ added, alreadyImported, failed });
+  toast(text, kind, ms);
+}
+
 function wireChrome() {
   dom.btnOpen.addEventListener('click', async () => {
-    const path = await window.api.openDocumentDialog();
-    if (path) open(path);
+    const picked = await window.api.openDocumentsDialog();
+    if (picked && picked.length > 0) importFromLibrary(picked);
   });
 
   dom.btnHome.addEventListener('click', async () => {
@@ -2011,10 +2038,9 @@ function wireDragAndDrop() {
   dom.dropzone.addEventListener('dragleave', () => dom.dropzone.classList.remove('is-over'));
   document.addEventListener('drop', (event) => {
     dom.dropzone.classList.remove('is-over');
-    const file = event.dataTransfer?.files?.[0];
-    if (!file) return;
-    const path = window.api.getPathForFile(file);
-    if (path) open(path);
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (files.length === 0) return;
+    importFromLibrary(files.map((file) => window.api.getPathForFile(file)));
   });
 
   // Dropping files onto the folder screen attaches them to the open folder
