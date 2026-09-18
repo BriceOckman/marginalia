@@ -1278,6 +1278,7 @@ async function runPaneResize() {
 
   const viewport = 1600;
   let width = DEFAULT_PANE_WIDTH;
+  let closed = false;
   const committed = [];
   const resizer = createPaneResizer({
     handle,
@@ -1286,6 +1287,10 @@ async function runPaneResize() {
     },
     commit: (next) => committed.push(next),
     current: () => width,
+    isClosed: () => closed,
+    setClosed: (next) => {
+      closed = next;
+    },
     viewport: () => viewport,
   });
 
@@ -1305,10 +1310,10 @@ async function runPaneResize() {
   check('and the divider goes back to being a divider', !handle.classList.contains('is-dragging') && !resizer.isDragging());
   check('the window selects text again', !document.body.classList.contains('is-resizing'));
 
-  // Dragging past the end stops at the bound instead of inverting.
-  drag(1000, [1595]);
+  // Dragging to a narrow but deliberate width stops at the bound instead of inverting.
+  drag(1000, [1320]);
   window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-  check('dragging past the edge stops at the minimum', width === MIN_PANE_WIDTH, { width });
+  check('dragging to the edge stops at the minimum', width === MIN_PANE_WIDTH, { width });
 
   // A move after the gesture has ended must not move anything.
   const settled = width;
@@ -1331,8 +1336,85 @@ async function runPaneResize() {
   handle.dispatchEvent(new PointerEvent('pointerdown', { button: 2, clientX: 900, bubbles: true }));
   check('a right-click does not start a drag', !resizer.isDragging());
 
+  // Dragging below the snap threshold snaps the pane fully closed.
+  drag(1180, [1500]);
+  check('dragging below the snap point snaps the pane shut', closed === true, { closed });
+  check('the shut pane applies no width of its own', width === DEFAULT_PANE_WIDTH, { width });
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('a closed gesture remembers no width', committed.length === 5, { committed });
+
+  // Dragging the shut handle back out reopens the pane at the dragged width.
+  drag(1595, [1100]);
+  check('dragging the shut handle out reopens the pane', closed === false && width === 500, { closed, width });
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('reopening remembers the new width', committed.length === 6 && committed[5] === 500, { committed });
+
+  // A click (no drag) on the shut divider reopens it at the last width.
+  drag(1100, [1500]);
+  check('the pane is shut again', closed === true, { closed });
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 1595, bubbles: true }));
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('a click on the shut divider reopens it', closed === false && width === 500, { closed, width });
+
   resizer.destroy();
   handle.remove();
+}
+
+/**
+ * The reopen tab: when the pane is shut, a grab tab pops out of the right
+ * edge as the pointer nears it — about 30% of the side height, centered —
+ * so the way back is obvious. This runs against the real markup and the
+ * real stylesheet.
+ */
+async function runReopenTab() {
+  const { wireReopenTab } = await import('../../src/ui/reopentab.js');
+
+  const reader = document.createElement('div');
+  reader.className = 'reader pane-closed';
+  reader.innerHTML =
+    '<div class="pane-resize" id="pane-resize"><span class="pane-reopen-tab" aria-hidden="true">‹</span></div>' +
+    '<aside class="sidebar" id="sidebar"></aside>';
+  document.body.append(reader);
+  const handle = reader.querySelector('.pane-resize');
+  const tab = handle.querySelector('.pane-reopen-tab');
+
+  let closed = true;
+  let dragging = false;
+  const api = wireReopenTab({
+    handle,
+    isClosed: () => closed,
+    isDragging: () => dragging,
+    viewport: () => window.innerWidth,
+  });
+
+  const near = window.innerWidth - 10;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: near, bubbles: true }));
+  check('the reopen tab pops out near the right edge', tab.classList.contains('is-visible'));
+  await new Promise((r) => setTimeout(r, 250));
+  const painted = getComputedStyle(tab);
+  check('and it is actually painted', painted.opacity === '1', { opacity: painted.opacity });
+  const height = parseFloat(painted.height);
+  check('it spans about 30% of the side height', Math.abs(height - window.innerHeight * 0.3) < 3, { height });
+  const rect = tab.getBoundingClientRect();
+  check('it protrudes from the right edge', rect.right <= window.innerWidth + 1 && rect.right > window.innerWidth - 40, {
+    right: Math.round(rect.right),
+  });
+
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 100, bubbles: true }));
+  check('it tucks away when the pointer leaves', !tab.classList.contains('is-visible'));
+
+  dragging = true;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: near, bubbles: true }));
+  check('it stays tucked during a drag', !tab.classList.contains('is-visible'));
+  dragging = false;
+
+  closed = false;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: near, bubbles: true }));
+  check('it never shows while the pane is open', !tab.classList.contains('is-visible'));
+
+  api.destroy();
+  reader.remove();
 }
 
 /**
@@ -2041,6 +2123,7 @@ async function runHtml() {
   await runCardSearch();
   await runNoteEditor(viewer);
   await runPaneResize();
+  await runReopenTab();
   await runFolder();
 
   result.rendered = true;

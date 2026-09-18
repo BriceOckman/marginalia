@@ -224,3 +224,16 @@ export function thinkingIndicator(label = 'Thinking') {
     el('i')
   );
 }
+
+// Ask composer autogrow: the resting size and the internal-scroll cap.
+export const COMPOSER_MIN_ROWS = 2;
+export const COMPOSER_MAX_ROWS = 8;
+
+// Pure row computation for the autogrowing Ask composer.
+// contentHeight: textarea content height in px (scrollHeight minus vertical
+// padding); lineHeight: px per row. Result is clamped to [MIN, MAX] rows.
+export function computeRows(contentHeight, lineHeight) {
+  if (!(lineHeight > 0) || !(contentHeight > 0)) return COMPOSER_MIN_ROWS;
+  const needed = Math.ceil(contentHeight / lineHeight);
+  return Math.min(COMPOSER_MAX_ROWS, Math.max(COMPOSER_MIN_ROWS, needed));
+}

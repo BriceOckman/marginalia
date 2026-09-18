@@ -9,12 +9,13 @@ import {
   getConversation,
   removeConversation,
 } from '../store.js';
-import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce } from '../util.js';
+import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce, computeRows, COMPOSER_MIN_ROWS } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
 import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
 import { openLabelMenu } from './labelmenu.js';
+import { validateCustomSection, nextCustomId, freshCustomSections, buildSectionEntries, CUSTOM_ID_PREFIX } from '../sections.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -961,21 +962,66 @@ export function renderSummary(host, app) {
     );
   }
 
+  const editing = sectionEdit !== null;
   host.append(
-    el('div', {
-      style:
-        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:4px 0 10px;',
-      text: 'Sections',
-    })
+    el(
+      'div',
+      { style: 'display:flex;align-items:baseline;gap:8px;margin:4px 0 10px;' },
+      el('span', {
+        style:
+          'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;',
+        text: 'Sections',
+      }),
+      el('div', { style: 'flex:1' }),
+      editing
+        ? el('button', {
+            class: 'link-btn',
+            text: 'Cancel',
+            title: 'Discard section changes',
+            onclick: () => cancelSectionEdit(app),
+          })
+        : null,
+      el('button', {
+        class: 'link-btn',
+        text: editing ? 'Done' : 'Edit',
+        title: editing ? 'Save section changes' : 'Rename, re-page, or remove sections',
+        onclick: () => (editing ? commitSectionEdits(app) : startSectionEdit(app)),
+      })
+    )
   );
-
-  const sections = app.sections ?? [];
-  if (sections.length === 0) {
-    host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'Loading sections…'));
-    return;
+  if (editing && sectionEdit.error) {
+    host.append(el('div', { class: 'se-error', text: sectionEdit.error }));
   }
 
-  for (const section of sections) host.append(sectionItem(section, app));
+  const sections = app.sections ?? [];
+  if (!editing) {
+    if (sections.length === 0) {
+      host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'Loading sections…'));
+      return;
+    }
+    for (const section of sections) host.append(sectionItem(section, app));
+    return;
+  }
+  if (sectionEdit.rows.length === 0) {
+    host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'No sections.'));
+  }
+  for (const row of sectionEdit.rows) {
+    const item = sectionEditItem(row, app);
+    host.append(item);
+    if (row.fresh) {
+      row.fresh = false;
+      const titleSpan = item.querySelector('.section-title');
+      if (titleSpan) startTitleEdit(titleSpan, row);
+    }
+  }
+  host.append(
+    el('button', {
+      class: 'section-add',
+      text: '+ Add section',
+      title: 'Add a new section',
+      onclick: () => addSectionRow(app),
+    })
+  );
 }
 
 function sectionItem(section, app) {
@@ -1066,6 +1112,232 @@ function sectionItem(section, app) {
 
   wrap.append(head, body);
   draw();
+  return wrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section editor                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Inline section editing for the Summary tab. One Edit button on the
+ * "Sections" header row flips the section cards into edit mode: click a
+ * card title to rename it, adjust the page range (PDF) where the card body
+ * is, or hit Delete where the per-card edit and go-to links used to live.
+ * Done validates and commits; Cancel discards everything.
+ *
+ * Nothing here touches the file — edits are saved to the sidecar via
+ * app.saveSectionEdits, exactly like the modal editor this replaced. Title,
+ * page range, and delete only: no add, split, or merge.
+ */
+let sectionEdit = null; // { rows: [...], removed: [ids], error: string|null } while editing
+
+function sectionEditRow(section) {
+  return {
+    key: section.id,
+    id: section.id,
+    title: section.title,
+    fromPage: section.fromPage,
+    toPage: section.toPage,
+    isCustom: section.id.startsWith(CUSTOM_ID_PREFIX),
+  };
+}
+
+function startSectionEdit(app) {
+  sectionEdit = {
+    rows: (app.sections ?? []).map(sectionEditRow),
+    removed: [],
+    error: null,
+  };
+  app.render();
+}
+
+function cancelSectionEdit(app) {
+  sectionEdit = null;
+  app.render();
+}
+
+function readInt(value) {
+  const n = Number.parseInt(value, 10);
+  return Number.isInteger(n) ? n : NaN;
+}
+
+/**
+ * Validate the working rows and commit them as customSections entries, the
+ * same shape the old modal produced. Range changes and removals invalidate
+ * summaries; title-only edits keep them (handled in saveSectionEdits).
+ */
+async function commitSectionEdits(app) {
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+  const base = app.baseSections ?? [];
+
+  const problems = [];
+  sectionEdit.rows.forEach((row, index) => {
+    const err = validateCustomSection(
+      { title: row.title, fromPage: row.fromPage, toPage: row.toPage },
+      { numPages }
+    );
+    if (err) problems.push(`Section ${index + 1} ("${String(row.title).trim() || 'untitled'}"): ${err}`);
+  });
+  if (problems.length > 0) {
+    sectionEdit.error = problems[0];
+    app.render();
+    return;
+  }
+
+  const entries = buildSectionEntries({
+    // Entries are the whole saved slot: carry forward removals committed by
+    // earlier sessions so a no-change Done cannot resurrect deleted sections.
+    removedIds: [
+      ...freshCustomSections(state.sidecar?.document)
+        .filter((entry) => entry.removed)
+        .map((entry) => entry.id),
+      ...sectionEdit.removed,
+    ],
+    rows: sectionEdit.rows,
+    baseSections: base,
+    isPdf,
+  });
+
+  const finished = sectionEdit;
+  sectionEdit = null;
+  try {
+    await app.saveSectionEdits(entries);
+  } catch (err) {
+    // saveSectionEdits threw before committing; put the working rows back so
+    // nothing typed is lost.
+    sectionEdit = finished;
+    sectionEdit.error = err?.message ?? String(err);
+    app.render();
+  }
+}
+
+/** Swap a card title for an inline input; Enter/blur commits, Escape cancels. */
+function startTitleEdit(titleSpan, row) {
+  if (titleSpan.querySelector('input')) return;
+  const input = el('input', { class: 'section-title-input', type: 'text', value: row.title });
+  titleSpan.replaceChildren(input);
+  input.focus();
+  input.select();
+  let settled = false;
+  const settle = (save) => {
+    if (settled) return;
+    settled = true;
+    if (save && input.value.trim()) row.title = input.value;
+    titleSpan.replaceChildren();
+    titleSpan.textContent = row.title;
+  };
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') input.blur();
+    else if (event.key === 'Escape') {
+      settle(false);
+      input.blur();
+    }
+  });
+  input.addEventListener('blur', () => settle(true));
+}
+
+/**
+ * Append a fresh section row and drop straight into renaming it. The new
+ * card covers the reader's current page (PDF) so it summarizes something
+ * sensible out of the box.
+ */
+function addSectionRow(app) {
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+  const used = [
+    ...sectionEdit.rows.map((row) => ({ id: row.id })),
+    ...(app.baseSections ?? []).map((section) => ({ id: section.id })),
+  ];
+  const id = nextCustomId(used);
+  const page = numPages ? Math.min(Math.max(app.viewer?.currentPage?.() ?? 1, 1), numPages) : 1;
+  sectionEdit.rows.push({
+    key: id,
+    id,
+    title: 'New section',
+    fromPage: isPdf ? page : undefined,
+    toPage: isPdf ? page : undefined,
+    isCustom: true,
+    fresh: true,
+  });
+  sectionEdit.error = null;
+  app.render();
+}
+
+/**
+ * One section card in edit mode: click-to-rename title, page-range inputs in
+ * the body (PDF), and Delete in the header where edit and go-to lived.
+ */
+function sectionEditItem(row, app) {
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+  const wrap = el('div', { class: 'section-item is-editing' });
+
+  const titleSpan = el('span', {
+    class: 'section-title is-editable',
+    text: row.title,
+    title: 'Click to rename',
+  });
+  titleSpan.addEventListener('click', () => startTitleEdit(titleSpan, row));
+
+  const head = el(
+    'div',
+    { class: 'section-head is-editing' },
+    titleSpan,
+    el('button', {
+      class: 'link-btn danger',
+      text: 'Delete',
+      title: `Remove "${row.title}"`,
+      onclick: () => {
+        if (!row.isCustom) sectionEdit.removed.push(row.id);
+        sectionEdit.rows = sectionEdit.rows.filter((other) => other.key !== row.key);
+        sectionEdit.error = null;
+        app.render();
+      },
+    })
+  );
+  wrap.append(head);
+
+  if (isPdf) {
+    wrap.append(
+      el(
+        'div',
+        { class: 'section-body' },
+        el(
+          'span',
+          { class: 'se-pages' },
+          'Pages ',
+          el('input', {
+            class: 'se-page',
+            type: 'number',
+            min: 1,
+            max: numPages ?? undefined,
+            value: row.fromPage,
+            'aria-label': `First page of "${row.title}"`,
+            oninput: (event) => {
+              row.fromPage = readInt(event.target.value);
+            },
+          }),
+          '–',
+          el('input', {
+            class: 'se-page',
+            type: 'number',
+            min: 1,
+            max: numPages ?? undefined,
+            value: row.toPage,
+            'aria-label': `Last page of "${row.title}"`,
+            oninput: (event) => {
+              row.toPage = readInt(event.target.value);
+            },
+          })
+        )
+      )
+    );
+  }
   return wrap;
 }
 
@@ -1215,17 +1487,39 @@ export function renderAsk(host, app) {
 
 function composer(app, conversation) {
   const textarea = el('textarea', {
-    rows: 2,
+    rows: COMPOSER_MIN_ROWS,
     placeholder: conversation ? 'Ask a follow-up…' : 'Ask a question about this document…',
   });
+
+  const resetSize = () => {
+    textarea.style.height = '';
+    textarea.rows = COMPOSER_MIN_ROWS;
+  };
+
+  const autoGrow = () => {
+    // Collapse to the resting size first so deleting text shrinks the box,
+    // then measure the true content height and grow from there.
+    textarea.style.height = '';
+    textarea.rows = COMPOSER_MIN_ROWS;
+    const cs = getComputedStyle(textarea);
+    let lineHeight = parseFloat(cs.lineHeight);
+    if (!(lineHeight > 0)) {
+      const fontSize = parseFloat(cs.fontSize);
+      lineHeight = fontSize > 0 ? fontSize * 1.4 : 18;
+    }
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    textarea.rows = computeRows(textarea.scrollHeight - padY, lineHeight);
+  };
 
   const send = () => {
     const question = textarea.value.trim();
     if (!question) return;
     textarea.value = '';
+    resetSize();
     app.ask(question, conversation);
   };
 
+  textarea.addEventListener('input', autoGrow);
   textarea.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();

@@ -17,6 +17,7 @@ import {
   setOverview,
   setSectionSummary,
   getSectionSummary,
+  removeSectionSummary,
   getConversation,
   upsertConversation,
   persist,
@@ -57,6 +58,7 @@ import { describeRange, findPhrase, blankPageMarkers, offsetsToRange, rectsForRa
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
+import { wireReopenTab } from './ui/reopentab.js';
 import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
 import {
   HIGHLIGHT_TYPES,
@@ -72,10 +74,12 @@ import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt, openQuizCoveragePopup } from './ui/folder.js';
 import { applyExclusions, buildUnits, unitsFromAnnotations } from './quiz.js';
 import { outlineSectionsForBytes } from './pdfoutline.js';
+import { applyCustomSections, diffSectionEdits } from './sections.js';
 import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
 import { previewQuiz, scoreAttempt } from './quiz.js';
 import { planQuiz } from './quizplan.js';
+import { dedupAppend, summarizeFolderAdd, summarizeLibraryAdd } from './folderfiles.js';
 import { openSettings } from './ui/settings.js';
 import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
@@ -128,6 +132,8 @@ const app = {
   highlighter: null,
   settings: null,
   sections: [],
+  /** Derived sections before user edits (the editor diffs against these). */
+  baseSections: [],
   activeConversationKey: null,
   pendingSelection: null,
   pendingAskSelection: null,
@@ -152,6 +158,7 @@ const app = {
   jumpToPage,
   jumpToSectionTitle,
   jumpToQuote,
+  saveSectionEdits,
   exportAnki,
   refreshHighlights,
   studyDocument,
@@ -170,6 +177,7 @@ const app = {
   openLibraryContextMenu,
   renameFolder,
   editFolderReadings,
+  addFilesToFolder,
   removeReadingFromFolder,
   saveFolderNotes,
   openReadingFromFolder,
@@ -206,8 +214,9 @@ async function boot() {
   document.body.classList.add(`platform-${window.api.platform}`);
   app.settings = await window.api.getSettings();
   state.settings = app.settings;
-  applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
   wirePaneResize();
+  applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
+  if (app.settings.paneClosed) setPaneClosed(true);
   app.autoStudy = createAutoStudy({
     onStatus: showViewerStatus,
     onChange: (scope) => {
@@ -992,6 +1001,10 @@ async function renderFolders() {
  * settings only hear about it when the gesture ends.
  */
 let paneWidth = DEFAULT_PANE_WIDTH;
+/** The whole right-hand pane snapped shut; the divider stays as an edge handle. */
+let paneClosed = false;
+/** Wired in wirePaneResize; shows the reopen tab when the pane snaps shut. */
+let reopenTabApi = null;
 
 function applyPaneWidth(width) {
   paneWidth = width;
@@ -999,16 +1012,45 @@ function applyPaneWidth(width) {
   dom.paneResize?.setAttribute('aria-valuenow', String(width));
 }
 
+/**
+ * Snap the pane fully closed or reopen it. Closing parks the width at 0 and
+ * hides the pane column; reopening restores the last open width. The state
+ * persists like the width does, and applies identically whether the tabs or
+ * the notes sheet is showing — they share the one pane.
+ */
+function setPaneClosed(closed) {
+  closed = Boolean(closed);
+  if (closed === paneClosed) return;
+  paneClosed = closed;
+  dom.reader.classList.toggle('pane-closed', closed);
+  if (closed) {
+    document.documentElement.style.setProperty('--pane-width', '0px');
+    dom.paneResize?.setAttribute('aria-valuenow', '0');
+    dom.paneResize?.setAttribute('title', 'Sidebar closed — drag or click to reopen');
+    reopenTabApi?.flash();
+  } else {
+    applyPaneWidth(clampPaneWidth(paneWidth, window.innerWidth));
+    dom.paneResize?.setAttribute('title', 'Drag to resize · double-click to reset');
+  }
+  if (app.settings) app.settings.paneClosed = closed;
+  savePaneClosed(closed);
+}
+
 const savePaneWidth = debounce((width) => {
   window.api.setSettings({ paneWidth: width }).catch((err) => console.error('[settings]', err));
 }, 400);
 
+const savePaneClosed = debounce((closed) => {
+  window.api.setSettings({ paneClosed: closed }).catch((err) => console.error('[settings]', err));
+}, 400);
+
 function wirePaneResize() {
   if (!dom.paneResize) return;
-  dom.paneResize.setAttribute('aria-valuemin', String(MIN_PANE_WIDTH));
+  // Zero is a real stop now: the pane snaps fully closed.
+  dom.paneResize.setAttribute('aria-valuemin', '0');
   dom.paneResize.setAttribute('aria-valuemax', String(MAX_PANE_WIDTH));
 
-  createPaneResizer({
+  const paneResizer = createPaneResizer({
     handle: dom.paneResize,
     apply: applyPaneWidth,
     commit: (width) => {
@@ -1017,13 +1059,28 @@ function wirePaneResize() {
       savePaneWidth(width);
     },
     current: () => paneWidth,
+    isClosed: () => paneClosed,
+    setClosed: setPaneClosed,
+  });
+
+  // The reopen tab pops out when the pointer nears the right edge of a shut
+  // pane, and tucks back away otherwise. It is part of the divider handle,
+  // so grabbing it drags the pane back open like the handle itself.
+  reopenTabApi = wireReopenTab({
+    handle: dom.paneResize,
+    isClosed: () => paneClosed,
+    isDragging: () => paneResizer.isDragging(),
   });
 
   // A window that shrinks below what the stored width allows gives the
-  // document its room back, without forgetting what was asked for.
+  // document its room back, without forgetting what was asked for. A closed
+  // pane stays closed — only the remembered open width is fitted.
   window.addEventListener('resize', () => {
     const fitted = clampPaneWidth(paneWidth, window.innerWidth);
-    if (fitted !== paneWidth) applyPaneWidth(fitted);
+    if (fitted !== paneWidth) {
+      paneWidth = fitted;
+      if (!paneClosed) applyPaneWidth(fitted);
+    }
   });
 }
 
@@ -1040,6 +1097,8 @@ function toggleNotes(next = !state.notesOpen) {
     if (open) renderNoteSheet(dom.notesPane, app);
     return;
   }
+  // The sheet lives in the right-hand pane: asking for notes reopens it.
+  if (open && paneClosed) setPaneClosed(false);
   state.notesOpen = open;
   dom.reader.classList.toggle('notes-open', open);
   dom.sidebar.hidden = open;
@@ -1121,6 +1180,47 @@ async function editFolderReadings() {
       renderFolders();
     },
   });
+}
+
+/**
+ * Add files from disk to the open folder. Each file is imported into the
+ * library first (content-hash dedup: already-imported files are just
+ * attached), then the folder's reading list is updated. Nothing opens — the
+ * user stays on the folder screen. `paths` is null when called from the
+ * button, which opens a multi-select dialog instead.
+ */
+async function addFilesToFolder(paths = null) {
+  const view = app.folderView;
+  if (!view?.id) return;
+  if (paths == null) {
+    const picked = await window.api.openDocumentsDialog();
+    if (!picked || picked.length === 0) return;
+    paths = picked;
+  }
+  if (paths.length === 0) return;
+  const folderName = view.aggregate?.folder.name ?? 'this folder';
+  const existing = view.aggregate?.folder.readingIds ?? [];
+  const newIds = [];
+  let alreadyImported = 0;
+  const failed = [];
+  for (const sourcePath of paths) {
+    try {
+      const entry = await window.api.importDocument(sourcePath);
+      if (entry.alreadyImported) alreadyImported += 1;
+      newIds.push(entry.id);
+    } catch (err) {
+      failed.push({ path: sourcePath, error: err?.message ?? String(err) });
+    }
+  }
+  const memberIds = dedupAppend(existing, newIds);
+  const appended = memberIds.length - existing.length;
+  if (appended > 0) {
+    await window.api.folders.setReadings(view.id, memberIds);
+  }
+  await refreshFolder();
+  renderFolders();
+  const { text, kind, ms } = summarizeFolderAdd({ appended, alreadyImported, failed }, folderName);
+  toast(text, kind, ms);
 }
 
 /**
@@ -1893,10 +1993,37 @@ async function open(sourcePath) {
   }
 }
 
+/**
+ * Import files from the front page's dropzone or file picker. A single file
+ * behaves as before (it opens); several are all imported and the library
+ * screen stays up with a summary, so a whole stack of documents can be
+ * dropped at once.
+ */
+async function importFromLibrary(sourcePaths) {
+  const paths = [...new Set((sourcePaths ?? []).filter(Boolean))];
+  if (paths.length === 0) return;
+  if (paths.length === 1) return open(paths[0]);
+  const failed = [];
+  let added = 0;
+  let alreadyImported = 0;
+  for (const sourcePath of paths) {
+    try {
+      const entry = await window.api.importDocument(sourcePath);
+      if (entry.alreadyImported) alreadyImported += 1;
+      else added += 1;
+    } catch (err) {
+      failed.push({ path: sourcePath, error: err?.message ?? String(err) });
+    }
+  }
+  await renderLibrary();
+  const { text, kind, ms } = summarizeLibraryAdd({ added, alreadyImported, failed });
+  toast(text, kind, ms);
+}
+
 function wireChrome() {
   dom.btnOpen.addEventListener('click', async () => {
-    const path = await window.api.openDocumentDialog();
-    if (path) open(path);
+    const picked = await window.api.openDocumentsDialog();
+    if (picked && picked.length > 0) importFromLibrary(picked);
   });
 
   dom.btnHome.addEventListener('click', async () => {
@@ -1974,11 +2101,45 @@ function wireDragAndDrop() {
   dom.dropzone.addEventListener('dragleave', () => dom.dropzone.classList.remove('is-over'));
   document.addEventListener('drop', (event) => {
     dom.dropzone.classList.remove('is-over');
-    const file = event.dataTransfer?.files?.[0];
-    if (!file) return;
-    const path = window.api.getPathForFile(file);
-    if (path) open(path);
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (files.length === 0) return;
+    importFromLibrary(files.map((file) => window.api.getPathForFile(file)));
   });
+
+  // Dropping files onto the folder screen attaches them to the open folder
+  // instead of opening them. Capture phase: the document-level drop handler
+  // above imports-and-opens, so this must run first and stop it.
+  const folderOpen = () => Boolean(app.folderView?.id) && !dom.folder.hidden;
+  for (const name of ['dragenter', 'dragover']) {
+    dom.folder.addEventListener(
+      name,
+      (event) => {
+        if (!folderOpen()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dom.folder.classList.add('is-over');
+      },
+      true
+    );
+  }
+  dom.folder.addEventListener(
+    'dragleave',
+    () => dom.folder.classList.remove('is-over'),
+    true
+  );
+  dom.folder.addEventListener(
+    'drop',
+    (event) => {
+      dom.folder.classList.remove('is-over');
+      if (!folderOpen()) return;
+      const files = [...(event.dataTransfer?.files ?? [])];
+      if (files.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      addFilesToFolder(files.map((file) => window.api.getPathForFile(file)).filter(Boolean));
+    },
+    true
+  );
 }
 
 function wireShortcuts() {
@@ -2038,6 +2199,7 @@ async function openEntry(libraryId) {
   app.viewer = null;
   app.highlighter = null;
   app.sections = [];
+  app.baseSections = [];
   app.activeConversationKey = null;
   app.quizView = quizViewWith({ mode: 'setup', requested: null, answers: {} });
   app.cardSearch = '';
@@ -2108,7 +2270,10 @@ async function openEntry(libraryId) {
     app.viewer
       .getSections()
       .then((sections) => {
-        app.sections = sections;
+        // Keep the raw derived sections so the section editor can diff the
+        // user's edits; app.sections is the edit-resolved list the UI uses.
+        app.baseSections = sections;
+        app.sections = applyCustomSections(sections, state.sidecar?.document);
         // The outline may resolve after the reader moved to another reading;
         // only cache it when this document is still the open one.
         if (state.doc?.libraryId === doc.libraryId) cacheOutline(sections);
@@ -3292,6 +3457,36 @@ function flashQuoteInScope(scope, text) {
     for (const node of nodes) node.remove();
   }, 2200);
   return true;
+}
+
+/**
+ * Persist Summary tab section edits and refresh. Summaries for sections whose
+ * page range changed (or that were removed) describe the wrong pages, so they
+ * are dropped; range-changed sections then regenerate automatically.
+ * Title-only edits keep the existing summary text under the new title.
+ */
+async function saveSectionEdits(entries) {
+  if (!state.sidecar) return;
+  const doc = (state.sidecar.document ??= {});
+  const { rangeChanged, removed, titleChanged } = diffSectionEdits(app.baseSections ?? [], entries);
+  doc.customSections = entries;
+  doc.customSectionsHash = doc.contentHash ?? null;
+  persist();
+  app.sections = applyCustomSections(app.baseSections ?? [], doc);
+  for (const id of [...rangeChanged, ...removed]) removeSectionSummary(id);
+  for (const id of titleChanged) {
+    const section = (app.sections ?? []).find((item) => item.id === id);
+    if (section && getSectionSummary(id)) setSectionSummary(id, { title: section.title });
+  }
+  render();
+  // Without an API key there is nothing to regenerate with — the dropped
+  // summaries simply wait for a manual "Summarize this section".
+  if (!app.settings?.hasApiKey) return;
+  for (const id of rangeChanged) {
+    const section = (app.sections ?? []).find((item) => item.id === id);
+    // eslint-disable-next-line no-await-in-loop
+    if (section) await generateSection(section, { force: true });
+  }
 }
 
 /* ---------------- quiz ---------------- */

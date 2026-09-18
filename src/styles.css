@@ -292,6 +292,13 @@ body.platform-darwin .titlebar-inner {
   background: var(--accent-soft);
 }
 
+/* Dropping files onto the folder screen attaches them to the open folder. */
+.folder.is-over {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+
 .dropzone strong {
   font-size: 16px;
 }
@@ -421,6 +428,54 @@ body.platform-darwin .titlebar-inner {
 .pane-resize.is-dragging {
   background: var(--accent);
   outline: none;
+}
+
+/* The pane snapped fully closed: the divider column stays behind as a thin
+   edge handle. The last column collapses to nothing and whichever pane is
+   showing — tabs or notes sheet — is hidden, not just squeezed. */
+.reader.pane-closed {
+  grid-template-columns: 1fr 5px 0px;
+}
+
+.reader.pane-closed .sidebar,
+.reader.pane-closed .notes-pane {
+  display: none;
+}
+
+/* A shut divider should read as something to grab, not a stray hairline. */
+.reader.pane-closed .pane-resize {
+  background: var(--border-strong);
+  cursor: ew-resize;
+}
+
+/* The reopen tab: a grab affordance that pops out of the shut divider when
+   the pointer nears the right edge — or briefly, right after the pane snaps
+   shut — so it is obvious how to get the sidebar back. It lives inside the
+   divider handle, so dragging or clicking it reopens like the handle itself. */
+.pane-reopen-tab {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 30vh;
+  border-radius: 8px 0 0 8px;
+  background: var(--accent);
+  color: rgb(255 255 255 / 0.9);
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: -2px 0 10px rgb(0 0 0 / 0.3);
+  transform: translateY(-50%) scaleY(0.4);
+  transform-origin: center;
+  opacity: 0;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+
+.reader.pane-closed .pane-reopen-tab.is-visible {
+  transform: translateY(-50%) scaleY(1);
+  opacity: 1;
 }
 
 /* While dragging, the cursor holds everywhere and nothing selects. */
@@ -1751,6 +1806,98 @@ button.tag {
   color: var(--text-dim);
 }
 
+/* ---------------- section editor ---------------- */
+
+.se-pages {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.se-page {
+  width: 62px;
+  font: inherit;
+  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.se-page:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.se-error {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--danger);
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+
+.se-error[hidden] {
+  display: none;
+}
+
+/* Inline section editing (Summary tab). The header no longer expands the
+   card in edit mode; the title is the rename affordance. */
+.section-head.is-editing {
+  cursor: default;
+}
+
+.section-title.is-editable {
+  cursor: text;
+}
+
+.section-item.is-editing .section-head:hover .section-title {
+  color: var(--accent);
+}
+
+.section-title-input {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.section-title-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* The "add section" affordance at the end of the edit-mode card list. */
+.section-add {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 9px 11px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.section-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* ask / chat */
 
 .chat-scroll {
@@ -1851,6 +1998,11 @@ button.tag {
   bottom: 0;
   background: var(--surface);
   padding-top: 10px;
+}
+
+.composer textarea {
+  max-height: 15em; /* backstop above the 8-row autogrow cap */
+  overflow-y: auto;
 }
 
 textarea,

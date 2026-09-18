@@ -198,6 +198,15 @@ handle('dialog:openDocument', async () => {
   return res.filePaths[0];
 });
 
+handle('dialog:openDocuments', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Documents', extensions: listSupported() }],
+  });
+  if (res.canceled) return null;
+  return res.filePaths;
+});
+
 handle('dialog:saveFile', async ({ defaultName, extension, label }) => {
   const res = await dialog.showSaveDialog(mainWindow, {
     defaultPath: defaultName,
