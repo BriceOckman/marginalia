@@ -228,12 +228,27 @@ export function blankPageMarkers(fullText) {
  * boundaries when the phrase starts/ends on a word character, so "load" never
  * matches inside "Workload".
  */
+/**
+ * One whitespace-separated token of the needle as a regex. An ellipsis
+ * ("..." or "…") is the model's "some text omitted here": it becomes a
+ * non-greedy wildcard so the match — and the highlight — covers the whole
+ * passage instead of stopping at the elision.
+ */
+function phraseWordPattern(word) {
+  return word
+    .split(/(\.{3,}|\u2026)/)
+    .map((part) =>
+      /^(\.{3,}|\u2026)$/.test(part) ? '[\\s\\S]*?' : escapeRegExp(part)
+    )
+    .join('');
+}
+
 function phrasePattern(needle) {
   const boundary = /^[\p{L}\p{N}]/u.test(needle) ? '(?<![\\p{L}\\p{N}])' : '';
   const tail = /[\p{L}\p{N}]$/u.test(needle) ? '(?![\\p{L}\\p{N}])' : '';
   const flexible = needle
     .split(/\s+/)
-    .map(escapeRegExp)
+    .map(phraseWordPattern)
     .join('[\\s\\u00a0]+');
   return `${boundary}${flexible}${tail}`;
 }
@@ -246,7 +261,8 @@ export function findPhrase(text, phrase) {
   // the original text; the needle only needs its folded form.
   const hay = foldConfusables(text);
   const foldedNeedle = foldConfusables(needle).folded;
-  if (!foldedNeedle) return null;
+  // A needle of nothing but ellipses/whitespace has no anchor text.
+  if (!foldedNeedle.replace(/(\.{3,}|\s)+/g, '')) return null;
 
   const tryPattern = (fragment) => {
     for (const flags of ['u', 'iu']) {

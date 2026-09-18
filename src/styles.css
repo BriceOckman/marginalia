@@ -1620,26 +1620,6 @@ button.tag {
   filter: brightness(0.97);
 }
 
-/* Brief flash at the passage a quote jumps to. */
-.quote-flash {
-  position: absolute;
-  background: var(--hl-yellow);
-  border: 1px solid var(--hl-yellow-solid, #d9a821);
-  border-radius: 3px;
-  opacity: 0.9;
-  pointer-events: none;
-  animation: quote-flash-fade 1.4s ease-out forwards;
-}
-
-@keyframes quote-flash-fade {
-  from {
-    opacity: 0.9;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
 /* Read-only sheet previews in the folder Notes tab. */
 .sheet-preview-card {
   border: 1px solid var(--border);
@@ -1829,12 +1809,13 @@ button.tag {
   background: var(--accent-soft);
 }
 
-/* Transient marker drawn over the passage a quote click landed on. */
+/* Transient marker drawn over the passage a quote click landed on: a
+   translucent yellow wash like the highlight tool, fading out. */
 .quote-flash {
   position: absolute;
   border-radius: 3px;
-  background: var(--accent-soft);
-  outline: 2px solid var(--accent);
+  background: var(--hl-yellow);
+  outline: 2px solid var(--hl-yellow-solid, #ffd633);
   pointer-events: none;
   animation: quote-flash-fade 2.2s ease forwards;
 }
@@ -1843,6 +1824,12 @@ button.tag {
   0% { opacity: 1; }
   65% { opacity: 1; }
   100% { opacity: 0; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .quote-flash {
+    mix-blend-mode: screen;
+  }
 }
 
 .msg-quote {

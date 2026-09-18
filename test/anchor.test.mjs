@@ -158,3 +158,22 @@ test('findPhrase matches a quote spanning a page boundary once markers are blank
   const hit = findPhrase(blankPageMarkers(full), quote);
   assert.ok(hit);
 });
+
+test('findPhrase treats an ellipsis as elided text and matches the whole span', () => {
+  const text = 'The first claim is well supported by decades of careful empirical research.';
+  const hit = findPhrase(text, 'The first claim is ... careful empirical research.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase handles a unicode ellipsis in the quote', () => {
+  const text = 'Alpha beta gamma delta epsilon zeta eta theta.';
+  const hit = findPhrase(text, 'Alpha beta … zeta eta theta.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase rejects a needle of only ellipses', () => {
+  assert.equal(findPhrase('some text here', '...'), null);
+  assert.equal(findPhrase('some text here', '… …'), null);
+});
