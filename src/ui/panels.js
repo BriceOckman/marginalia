@@ -15,7 +15,7 @@ import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
 import { openLabelMenu } from './labelmenu.js';
-import { validateCustomSection, CUSTOM_ID_PREFIX } from '../sections.js';
+import { validateCustomSection, nextCustomId, CUSTOM_ID_PREFIX } from '../sections.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -1005,7 +1005,23 @@ export function renderSummary(host, app) {
   if (sectionEdit.rows.length === 0) {
     host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'No sections.'));
   }
-  for (const row of sectionEdit.rows) host.append(sectionEditItem(row, app));
+  for (const row of sectionEdit.rows) {
+    const item = sectionEditItem(row, app);
+    host.append(item);
+    if (row.fresh) {
+      row.fresh = false;
+      const titleSpan = item.querySelector('.section-title');
+      if (titleSpan) startTitleEdit(titleSpan, row);
+    }
+  }
+  host.append(
+    el('button', {
+      class: 'section-add',
+      text: '+ Add section',
+      title: 'Add a new section',
+      onclick: () => addSectionRow(app),
+    })
+  );
 }
 
 function sectionItem(section, app) {
@@ -1204,6 +1220,59 @@ async function commitSectionEdits(app) {
   }
 }
 
+/** Swap a card title for an inline input; Enter/blur commits, Escape cancels. */
+function startTitleEdit(titleSpan, row) {
+  if (titleSpan.querySelector('input')) return;
+  const input = el('input', { class: 'section-title-input', type: 'text', value: row.title });
+  titleSpan.replaceChildren(input);
+  input.focus();
+  input.select();
+  let settled = false;
+  const settle = (save) => {
+    if (settled) return;
+    settled = true;
+    if (save && input.value.trim()) row.title = input.value;
+    titleSpan.replaceChildren();
+    titleSpan.textContent = row.title;
+  };
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') input.blur();
+    else if (event.key === 'Escape') {
+      settle(false);
+      input.blur();
+    }
+  });
+  input.addEventListener('blur', () => settle(true));
+}
+
+/**
+ * Append a fresh section row and drop straight into renaming it. The new
+ * card covers the reader's current page (PDF) so it summarizes something
+ * sensible out of the box.
+ */
+function addSectionRow(app) {
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+  const used = [
+    ...sectionEdit.rows.map((row) => ({ id: row.id })),
+    ...(app.baseSections ?? []).map((section) => ({ id: section.id })),
+  ];
+  const id = nextCustomId(used);
+  const page = numPages ? Math.min(Math.max(app.viewer?.currentPage?.() ?? 1, 1), numPages) : 1;
+  sectionEdit.rows.push({
+    key: id,
+    id,
+    title: 'New section',
+    fromPage: isPdf ? page : undefined,
+    toPage: isPdf ? page : undefined,
+    isCustom: true,
+    fresh: true,
+  });
+  sectionEdit.error = null;
+  app.render();
+}
+
 /**
  * One section card in edit mode: click-to-rename title, page-range inputs in
  * the body (PDF), and Delete in the header where edit and go-to lived.
@@ -1219,29 +1288,7 @@ function sectionEditItem(row, app) {
     text: row.title,
     title: 'Click to rename',
   });
-  titleSpan.addEventListener('click', () => {
-    if (titleSpan.querySelector('input')) return;
-    const input = el('input', { class: 'section-title-input', type: 'text', value: row.title });
-    titleSpan.replaceChildren(input);
-    input.focus();
-    input.select();
-    let settled = false;
-    const settle = (save) => {
-      if (settled) return;
-      settled = true;
-      if (save && input.value.trim()) row.title = input.value;
-      titleSpan.replaceChildren();
-      titleSpan.textContent = row.title;
-    };
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') input.blur();
-      else if (event.key === 'Escape') {
-        settle(false);
-        input.blur();
-      }
-    });
-    input.addEventListener('blur', () => settle(true));
-  });
+  titleSpan.addEventListener('click', () => startTitleEdit(titleSpan, row));
 
   const head = el(
     'div',
