@@ -17,6 +17,7 @@ import {
   setOverview,
   setSectionSummary,
   getSectionSummary,
+  removeSectionSummary,
   getConversation,
   upsertConversation,
   persist,
@@ -73,6 +74,7 @@ import { renderQuiz, renderQuizRunner } from './ui/quiz.js';
 import { renderFolder, openReadingPicker, openFolderNamePrompt, openQuizCoveragePopup } from './ui/folder.js';
 import { applyExclusions, buildUnits, unitsFromAnnotations } from './quiz.js';
 import { outlineSectionsForBytes } from './pdfoutline.js';
+import { applyCustomSections, diffSectionEdits } from './sections.js';
 import { planFolderQuiz } from './folderquiz.js';
 import { consolidate } from './consolidate.js';
 import { previewQuiz, scoreAttempt } from './quiz.js';
@@ -129,6 +131,8 @@ const app = {
   highlighter: null,
   settings: null,
   sections: [],
+  /** Derived sections before user edits (the editor diffs against these). */
+  baseSections: [],
   activeConversationKey: null,
   pendingSelection: null,
   pending: { overview: false, overviewProgress: null, sections: new Set(), chat: false },
@@ -149,6 +153,7 @@ const app = {
   generateOverview,
   generateSection,
   goToSection,
+  saveSectionEdits,
   exportAnki,
   refreshHighlights,
   studyDocument,
@@ -2188,6 +2193,7 @@ async function openEntry(libraryId) {
   app.viewer = null;
   app.highlighter = null;
   app.sections = [];
+  app.baseSections = [];
   app.activeConversationKey = null;
   app.quizView = quizViewWith({ mode: 'setup', requested: null, answers: {} });
   app.cardSearch = '';
@@ -2258,7 +2264,10 @@ async function openEntry(libraryId) {
     app.viewer
       .getSections()
       .then((sections) => {
-        app.sections = sections;
+        // Keep the raw derived sections so the section editor can diff the
+        // user's edits; app.sections is the edit-resolved list the UI uses.
+        app.baseSections = sections;
+        app.sections = applyCustomSections(sections, state.sidecar?.document);
         // The outline may resolve after the reader moved to another reading;
         // only cache it when this document is still the open one.
         if (state.doc?.libraryId === doc.libraryId) cacheOutline(sections);
@@ -3180,6 +3189,36 @@ async function goToSection(section) {
   }
   if (section.el?.scrollIntoView) {
     section.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+}
+
+/**
+ * Persist Summary tab section edits and refresh. Summaries for sections whose
+ * page range changed (or that were removed) describe the wrong pages, so they
+ * are dropped; range-changed sections then regenerate automatically.
+ * Title-only edits keep the existing summary text under the new title.
+ */
+async function saveSectionEdits(entries) {
+  if (!state.sidecar) return;
+  const doc = (state.sidecar.document ??= {});
+  const { rangeChanged, removed, titleChanged } = diffSectionEdits(app.baseSections ?? [], entries);
+  doc.customSections = entries;
+  doc.customSectionsHash = doc.contentHash ?? null;
+  persist();
+  app.sections = applyCustomSections(app.baseSections ?? [], doc);
+  for (const id of [...rangeChanged, ...removed]) removeSectionSummary(id);
+  for (const id of titleChanged) {
+    const section = (app.sections ?? []).find((item) => item.id === id);
+    if (section && getSectionSummary(id)) setSectionSummary(id, { title: section.title });
+  }
+  render();
+  // Without an API key there is nothing to regenerate with — the dropped
+  // summaries simply wait for a manual "Summarize this section".
+  if (!app.settings?.hasApiKey) return;
+  for (const id of rangeChanged) {
+    const section = (app.sections ?? []).find((item) => item.id === id);
+    // eslint-disable-next-line no-await-in-loop
+    if (section) await generateSection(section, { force: true });
   }
 }
 
