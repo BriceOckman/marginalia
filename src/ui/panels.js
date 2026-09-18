@@ -11,6 +11,7 @@ import {
 } from '../store.js';
 import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
+import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
 import { openLabelMenu } from './labelmenu.js';
@@ -458,6 +459,12 @@ export function markedText(text, tokens) {
 }
 
 export function renderCards(host, app) {
+  // A review session takes over the whole tab until it is done or exited.
+  if (app.cardReview) {
+    renderCardReview(host, app);
+    return;
+  }
+
   // Newest first: a card just made is at the top, where the reader is looking.
   const all = newestFirst(state.sidecar?.flashcards ?? []);
   const query = app.cardSearch ?? '';
@@ -477,6 +484,12 @@ export function renderCards(host, app) {
       app.cardSearch = value;
       app.cardLimit = CARD_PAGE_SIZE;
       app.render();
+    }),
+    el('button', {
+      class: 'btn',
+      text: 'Review',
+      title: 'Swipe through every card: keep the ones worth studying, discard the rest',
+      onclick: () => app.startCardReview(),
     }),
     el('button', {
       class: 'btn btn-primary card-new-full',
@@ -537,6 +550,187 @@ export function renderCards(host, app) {
       )
     );
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Card triage ("tinder" review)                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One card at a time, newest first. Drag it left to discard or right to
+ * keep — the buttons underneath do the same for a click. Tapping the card
+ * flips it so the back can be judged too. Discarding removes the card and
+ * its linked highlight; keeping moves on. The queue holds ids, so a card
+ * deleted elsewhere mid-review is skipped, never an error.
+ */
+function renderCardReview(host, app) {
+  const review = app.cardReview;
+  const live = state.sidecar?.flashcards ?? [];
+  const index = liveIndex(review.ids, review.index, live);
+  review.index = index;
+
+  host.dataset.searchFocused = 'false';
+  host.replaceChildren();
+
+  const done = index >= review.ids.length;
+  const total = review.ids.length;
+
+  const top = el(
+    'div',
+    { class: 'review-top' },
+    el('span', {
+      class: 'review-progress',
+      text: done ? 'Review complete' : `${index + 1} of ${total}`,
+    }),
+    el('div', { style: 'flex:1' }),
+    el('button', {
+      class: 'btn-ghost btn',
+      text: done ? 'Back to cards' : 'Exit review',
+      title: done ? 'Return to the card list' : 'Stop reviewing and return to the card list',
+      onclick: () => app.exitCardReview(),
+    })
+  );
+  host.append(top);
+
+  if (done) {
+    host.append(
+      el(
+        'div',
+        { class: 'review-done' },
+        el('strong', { text: 'Done reviewing' }),
+        el('p', {
+          text:
+            `Kept ${review.kept} card${review.kept === 1 ? '' : 's'}, ` +
+            `discarded ${review.discarded}. Discarded cards are gone, along with ` +
+            `their highlights — the rest are untouched.`,
+        })
+      )
+    );
+    return;
+  }
+
+  const card = live.find((item) => item.id === review.ids[index]);
+  if (!card) {
+    // liveIndex already skipped missing ids, so this is unreachable — but if
+    // the store ever disagrees, advance instead of hanging the review.
+    review.index = index + 1;
+    app.render();
+    return;
+  }
+
+  const stampKeep = el('div', { class: 'review-stamp keep', text: 'KEEP' });
+  const stampDiscard = el('div', { class: 'review-stamp discard', text: 'DISCARD' });
+
+  const faces = [
+    el(
+      'div',
+      { class: 'card-face' },
+      el('div', { class: 'card-label', text: 'Front' }),
+      el('div', { class: 'card-text', text: card.front || '—' })
+    ),
+  ];
+  if (review.flipped) {
+    faces.push(
+      el(
+        'div',
+        { class: 'card-face' },
+        el('div', { class: 'card-label', text: 'Back' }),
+        el('div', { class: 'card-text', text: card.back || '—' })
+      )
+    );
+  }
+
+  const cardEl = el(
+    'div',
+    { class: 'card-item review-card' },
+    stampKeep,
+    stampDiscard,
+    ...faces
+  );
+  // Card faces are read-only here: the list is where cards get edited.
+  cardEl.querySelectorAll('.card-text').forEach((node) => node.removeAttribute('contenteditable'));
+
+  const stage = el('div', { class: 'review-stage' }, cardEl);
+  host.append(stage);
+
+  /** Fly the card off in the swipe direction, then apply the decision. */
+  function decide(keep) {
+    cardEl.style.transition = 'transform 0.22s ease-in, opacity 0.22s ease-in';
+    cardEl.style.transform = `translateX(${keep ? 160 : -160}%) rotate(${keep ? 14 : -14}deg)`;
+    cardEl.style.opacity = '0';
+    stampKeep.style.opacity = keep ? '1' : '0';
+    stampDiscard.style.opacity = keep ? '0' : '1';
+    setTimeout(() => app.reviewDecide(keep), 200);
+  }
+
+  host.append(
+    el(
+      'div',
+      { class: 'review-actions' },
+      el('button', {
+        class: 'btn btn-danger',
+        text: '✕ Discard',
+        title: 'Delete this card and its highlight',
+        onclick: () => decide(false),
+      }),
+      el('button', {
+        class: 'btn btn-primary',
+        text: 'Keep ✓',
+        title: 'Keep this card and move on',
+        onclick: () => decide(true),
+      })
+    ),
+    el('p', {
+      class: 'review-hint',
+      text: 'Tap the card to flip it · drag left or right, or use the buttons',
+    })
+  );
+
+  // Drag: the card follows the pointer, tilts, and shows a KEEP/DISCARD stamp.
+  // A tap (no real movement) flips instead of deciding.
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let dragging = false;
+  cardEl.addEventListener('pointerdown', (event) => {
+    dragging = true;
+    startX = event.clientX;
+    startY = event.clientY;
+    dx = 0;
+    cardEl.style.transition = 'none';
+    try {
+      cardEl.setPointerCapture(event.pointerId);
+    } catch {
+      /* a mouse that is already gone — the gesture just won't track */
+    }
+  });
+  cardEl.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    cardEl.style.transform = `translate(${dx}px, ${dy * 0.15}px) rotate(${dx / 14}deg)`;
+    const strength = Math.min(1, Math.abs(dx) / 110);
+    stampKeep.style.opacity = dx > 0 ? String(strength) : '0';
+    stampDiscard.style.opacity = dx < 0 ? String(strength) : '0';
+  });
+  function endGesture() {
+    if (!dragging) return;
+    dragging = false;
+    if (Math.abs(dx) > 110) {
+      decide(dx > 0);
+    } else if (Math.abs(dx) < 8) {
+      // A tap flips the card; the re-render rebuilds the gesture handlers.
+      review.flipped = !review.flipped;
+      app.render();
+    } else {
+      cardEl.style.transition = 'transform 0.18s ease-out';
+      cardEl.style.transform = '';
+      stampKeep.style.opacity = '0';
+      stampDiscard.style.opacity = '0';
+    }
+  }
+  cardEl.addEventListener('pointerup', endGesture);
+  cardEl.addEventListener('pointercancel', endGesture);
 }
 
 function editableFace(card, field, placeholder, tokens = []) {
