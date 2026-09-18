@@ -1751,16 +1751,14 @@ button.tag {
   color: var(--accent);
 }
 
-.section-goto,
-.section-edit {
+.section-goto {
   flex: 0 0 auto;
   font-size: 12px;
   color: var(--text-faint);
   white-space: nowrap;
   cursor: pointer;
 }
-.section-goto:hover,
-.section-edit:hover {
+.section-goto:hover {
   color: var(--accent);
   text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
 }
@@ -1773,33 +1771,6 @@ button.tag {
 }
 
 /* ---------------- section editor ---------------- */
-
-.se-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 44vh;
-  overflow-y: auto;
-  margin: 4px 0 8px;
-}
-
-.se-row {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  padding: 8px 10px;
-}
-
-.se-row-main {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.se-title {
-  flex: 1;
-  min-width: 0;
-}
 
 .se-pages {
   display: flex;
@@ -1827,21 +1798,6 @@ button.tag {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
-.se-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 6px;
-}
-
-.se-split {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
 .se-error {
   display: flex;
   flex-direction: column;
@@ -1853,6 +1809,37 @@ button.tag {
 
 .se-error[hidden] {
   display: none;
+}
+
+/* Inline section editing (Summary tab). The header no longer expands the
+   card in edit mode; the title is the rename affordance. */
+.section-head.is-editing {
+  cursor: default;
+}
+
+.section-title.is-editable {
+  cursor: text;
+}
+
+.section-item.is-editing .section-head:hover .section-title {
+  color: var(--accent);
+}
+
+.section-title-input {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.section-title-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 /* ask / chat */

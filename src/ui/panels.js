@@ -9,13 +9,13 @@ import {
   getConversation,
   removeConversation,
 } from '../store.js';
-import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce, openModal, uid } from '../util.js';
+import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
 import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
 import { openLabelMenu } from './labelmenu.js';
-import { nextCustomId, validateCustomSection, CUSTOM_ID_PREFIX } from '../sections.js';
+import { validateCustomSection, CUSTOM_ID_PREFIX } from '../sections.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -962,21 +962,50 @@ export function renderSummary(host, app) {
     );
   }
 
+  const editing = sectionEdit !== null;
   host.append(
-    el('div', {
-      style:
-        'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:4px 0 10px;',
-      text: 'Sections',
-    })
+    el(
+      'div',
+      { style: 'display:flex;align-items:baseline;gap:8px;margin:4px 0 10px;' },
+      el('span', {
+        style:
+          'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;',
+        text: 'Sections',
+      }),
+      el('div', { style: 'flex:1' }),
+      editing
+        ? el('button', {
+            class: 'link-btn',
+            text: 'Cancel',
+            title: 'Discard section changes',
+            onclick: () => cancelSectionEdit(app),
+          })
+        : null,
+      el('button', {
+        class: 'link-btn',
+        text: editing ? 'Done' : 'Edit',
+        title: editing ? 'Save section changes' : 'Rename, re-page, or remove sections',
+        onclick: () => (editing ? commitSectionEdits(app) : startSectionEdit(app)),
+      })
+    )
   );
-
-  const sections = app.sections ?? [];
-  if (sections.length === 0) {
-    host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'Loading sections…'));
-    return;
+  if (editing && sectionEdit.error) {
+    host.append(el('div', { class: 'se-error', text: sectionEdit.error }));
   }
 
-  for (const section of sections) host.append(sectionItem(section, app));
+  const sections = app.sections ?? [];
+  if (!editing) {
+    if (sections.length === 0) {
+      host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'Loading sections…'));
+      return;
+    }
+    for (const section of sections) host.append(sectionItem(section, app));
+    return;
+  }
+  if (sectionEdit.rows.length === 0) {
+    host.append(el('div', { class: 'empty', style: 'text-align:left;padding:8px 0;' }, 'No sections.'));
+  }
+  for (const row of sectionEdit.rows) host.append(sectionEditItem(row, app));
 }
 
 function sectionItem(section, app) {
@@ -1053,15 +1082,6 @@ function sectionItem(section, app) {
     },
     caret,
     el('span', { class: 'section-title', text: section.title, title: section.title }),
-    el('span', {
-      class: 'section-edit',
-      text: 'edit',
-      title: 'Rename, re-range, split, merge, add, or remove sections',
-      onclick: (event) => {
-        event.stopPropagation();
-        app.openSectionEditor();
-      },
-    }),
     section.scope
       ? el('span', {
           class: 'section-goto',
@@ -1084,274 +1104,200 @@ function sectionItem(section, app) {
 /* ------------------------------------------------------------------ */
 
 /**
- * Modal editor for the Summary tab's section headers: rename, adjust page
- * ranges (PDF only), split, merge, add, and remove sections. Nothing here
- * touches the file — edits are saved to the sidecar via app.saveSectionEdits.
+ * Inline section editing for the Summary tab. One Edit button on the
+ * "Sections" header row flips the section cards into edit mode: click a
+ * card title to rename it, adjust the page range (PDF) where the card body
+ * is, or hit Delete where the per-card edit and go-to links used to live.
+ * Done validates and commits; Cancel discards everything.
+ *
+ * Nothing here touches the file — edits are saved to the sidecar via
+ * app.saveSectionEdits, exactly like the modal editor this replaced. Title,
+ * page range, and delete only: no add, split, or merge.
  */
-export function openSectionEditor(app) {
-  const base = app.baseSections ?? [];
-  const doc = state.sidecar?.document;
-  const isPdf = doc?.docType === 'pdf';
-  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+let sectionEdit = null; // { rows: [...], removed: [ids], error: string|null } while editing
 
-  // Working rows, seeded from the currently resolved (edit-applied) sections.
-  let rows = (app.sections ?? []).map((section) => ({
-    key: uid('se'),
+function sectionEditRow(section) {
+  return {
+    key: section.id,
     id: section.id,
     title: section.title,
     fromPage: section.fromPage,
     toPage: section.toPage,
-    isNew: section.id.startsWith(CUSTOM_ID_PREFIX),
-  }));
-  // Derived sections the user removed; committed as { id, removed: true }.
-  const removedDerived = [];
-  // Row key whose "split at page" form is open.
-  let splitKey = null;
-
-  const list = el('div', { class: 'se-list' });
-  const errorBox = el('div', { class: 'se-error', hidden: true });
-
-  const usedIds = () => [...(doc?.customSections ?? []), ...rows];
-  const showErrors = (problems) => {
-    errorBox.hidden = false;
-    errorBox.replaceChildren(...problems.map((problem) => el('div', { text: problem })));
+    isCustom: section.id.startsWith(CUSTOM_ID_PREFIX),
   };
+}
 
-  function drawList() {
-    list.replaceChildren();
-    if (rows.length === 0) {
-      list.append(el('div', { class: 'empty', text: 'No sections. Add one below.' }));
+function startSectionEdit(app) {
+  sectionEdit = {
+    rows: (app.sections ?? []).map(sectionEditRow),
+    removed: [],
+    error: null,
+  };
+  app.render();
+}
+
+function cancelSectionEdit(app) {
+  sectionEdit = null;
+  app.render();
+}
+
+function readInt(value) {
+  const n = Number.parseInt(value, 10);
+  return Number.isInteger(n) ? n : NaN;
+}
+
+/**
+ * Validate the working rows and commit them as customSections entries, the
+ * same shape the old modal produced. Range changes and removals invalidate
+ * summaries; title-only edits keep them (handled in saveSectionEdits).
+ */
+async function commitSectionEdits(app) {
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+  const base = app.baseSections ?? [];
+  const baseById = new Map(base.map((section) => [section.id, section]));
+
+  const problems = [];
+  sectionEdit.rows.forEach((row, index) => {
+    const err = validateCustomSection(
+      { title: row.title, fromPage: row.fromPage, toPage: row.toPage },
+      { numPages }
+    );
+    if (err) problems.push(`Section ${index + 1} ("${String(row.title).trim() || 'untitled'}"): ${err}`);
+  });
+  if (problems.length > 0) {
+    sectionEdit.error = problems[0];
+    app.render();
+    return;
+  }
+
+  const entries = sectionEdit.removed.map((id) => ({ id, removed: true }));
+  for (const row of sectionEdit.rows) {
+    const title = String(row.title).trim();
+    if (row.isCustom) {
+      entries.push(
+        isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
+      );
+      continue;
     }
-    rows.forEach((row, index) => list.append(rowEditor(row, index)));
+    const original = baseById.get(row.id);
+    if (!original) continue;
+    const titleChanged = title !== original.title;
+    const pagesChanged = isPdf && (row.fromPage !== original.fromPage || row.toPage !== original.toPage);
+    if (!titleChanged && !pagesChanged) continue;
+    entries.push(
+      isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
+    );
   }
 
-  function readInt(value) {
-    const n = Number.parseInt(value, 10);
-    return Number.isInteger(n) ? n : NaN;
+  const finished = sectionEdit;
+  sectionEdit = null;
+  try {
+    await app.saveSectionEdits(entries);
+  } catch (err) {
+    // saveSectionEdits threw before committing; put the working rows back so
+    // nothing typed is lost.
+    sectionEdit = finished;
+    sectionEdit.error = err?.message ?? String(err);
+    app.render();
   }
+}
 
-  function rowEditor(row, index) {
-    const titleInput = el('input', {
-      class: 'se-title',
-      type: 'text',
-      value: row.title,
-      placeholder: 'Section title',
-      oninput: (event) => {
-        row.title = event.target.value;
-      },
+/**
+ * One section card in edit mode: click-to-rename title, page-range inputs in
+ * the body (PDF), and Delete in the header where edit and go-to lived.
+ */
+function sectionEditItem(row, app) {
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+  const wrap = el('div', { class: 'section-item is-editing' });
+
+  const titleSpan = el('span', {
+    class: 'section-title is-editable',
+    text: row.title,
+    title: 'Click to rename',
+  });
+  titleSpan.addEventListener('click', () => {
+    if (titleSpan.querySelector('input')) return;
+    const input = el('input', { class: 'section-title-input', type: 'text', value: row.title });
+    titleSpan.replaceChildren(input);
+    input.focus();
+    input.select();
+    let settled = false;
+    const settle = (save) => {
+      if (settled) return;
+      settled = true;
+      if (save && input.value.trim()) row.title = input.value;
+      titleSpan.replaceChildren();
+      titleSpan.textContent = row.title;
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') input.blur();
+      else if (event.key === 'Escape') {
+        settle(false);
+        input.blur();
+      }
     });
+    input.addEventListener('blur', () => settle(true));
+  });
 
-    const top = el(
-      'div',
-      { class: 'se-row-main' },
-      titleInput,
-      isPdf
-        ? el(
-            'span',
-            { class: 'se-pages' },
-            el('input', {
-              class: 'se-page',
-              type: 'number',
-              min: 1,
-              max: numPages ?? undefined,
-              value: row.fromPage,
-              'aria-label': 'First page',
-              oninput: (event) => {
-                row.fromPage = readInt(event.target.value);
-              },
-            }),
-            '–',
-            el('input', {
-              class: 'se-page',
-              type: 'number',
-              min: 1,
-              max: numPages ?? undefined,
-              value: row.toPage,
-              'aria-label': 'Last page',
-              oninput: (event) => {
-                row.toPage = readInt(event.target.value);
-              },
-            })
-          )
-        : null
-    );
+  const head = el(
+    'div',
+    { class: 'section-head is-editing' },
+    titleSpan,
+    el('button', {
+      class: 'link-btn danger',
+      text: 'Delete',
+      title: `Remove "${row.title}"`,
+      onclick: () => {
+        if (!row.isCustom) sectionEdit.removed.push(row.id);
+        sectionEdit.rows = sectionEdit.rows.filter((other) => other.key !== row.key);
+        sectionEdit.error = null;
+        app.render();
+      },
+    })
+  );
+  wrap.append(head);
 
-    const actions = el(
-      'div',
-      { class: 'se-actions' },
-      isPdf
-        ? el('button', {
-            class: 'link-btn',
-            text: 'Split…',
-            onclick: () => {
-              splitKey = splitKey === row.key ? null : row.key;
-              drawList();
-            },
-          })
-        : null,
-      isPdf && index < rows.length - 1
-        ? el('button', {
-            class: 'link-btn',
-            text: 'Merge with next',
-            title: 'Fold the next section into this one',
-            onclick: () => {
-              const next = rows[index + 1];
-              row.toPage = next.toPage;
-              if (!next.isNew) removedDerived.push(next.id);
-              rows.splice(index + 1, 1);
-              drawList();
-            },
-          })
-        : null,
-      el('button', {
-        class: 'link-btn danger',
-        text: 'Remove',
-        onclick: () => {
-          if (!row.isNew) removedDerived.push(row.id);
-          rows = rows.filter((item) => item.key !== row.key);
-          drawList();
-        },
-      })
-    );
-
-    const wrap = el('div', { class: 'se-row' }, top, actions);
-
-    if (splitKey === row.key) {
-      const splitInput = el('input', {
-        class: 'se-page',
-        type: 'number',
-        min: row.fromPage,
-        max: row.toPage,
-        value: Math.floor((row.fromPage + row.toPage) / 2),
-        'aria-label': 'Split after page',
-      });
-      wrap.append(
+  if (isPdf) {
+    wrap.append(
+      el(
+        'div',
+        { class: 'section-body' },
         el(
-          'div',
-          { class: 'se-split' },
-          'Split after page',
-          splitInput,
-          el('button', {
-            class: 'btn',
-            text: 'Split',
-            onclick: () => {
-              const at = readInt(splitInput.value);
-              if (!Number.isInteger(at) || at < row.fromPage || at >= row.toPage) {
-                showErrors([`Split page must be between ${row.fromPage} and ${row.toPage - 1}.`]);
-                return;
-              }
-              errorBox.hidden = true;
-              const second = {
-                key: uid('se'),
-                id: nextCustomId(usedIds()),
-                title: row.title,
-                fromPage: at + 1,
-                toPage: row.toPage,
-                isNew: true,
-              };
-              row.toPage = at;
-              rows.splice(index + 1, 0, second);
-              splitKey = null;
-              drawList();
+          'span',
+          { class: 'se-pages' },
+          'Pages ',
+          el('input', {
+            class: 'se-page',
+            type: 'number',
+            min: 1,
+            max: numPages ?? undefined,
+            value: row.fromPage,
+            'aria-label': `First page of "${row.title}"`,
+            oninput: (event) => {
+              row.fromPage = readInt(event.target.value);
+            },
+          }),
+          '–',
+          el('input', {
+            class: 'se-page',
+            type: 'number',
+            min: 1,
+            max: numPages ?? undefined,
+            value: row.toPage,
+            'aria-label': `Last page of "${row.title}"`,
+            oninput: (event) => {
+              row.toPage = readInt(event.target.value);
             },
           })
         )
-      );
-    }
-
-    return wrap;
-  }
-
-  async function onSave(close) {
-    const problems = [];
-    rows.forEach((row, index) => {
-      const err = validateCustomSection(
-        { title: row.title, fromPage: row.fromPage, toPage: row.toPage },
-        { numPages }
-      );
-      if (err) problems.push(`Section ${index + 1} (“${row.title.trim() || 'untitled'}”): ${err}`);
-    });
-    if (problems.length > 0) {
-      showErrors(problems);
-      return;
-    }
-    errorBox.hidden = true;
-
-    const baseById = new Map(base.map((section) => [section.id, section]));
-    const entries = removedDerived.map((id) => ({ id, removed: true }));
-    for (const row of rows) {
-      const title = row.title.trim();
-      if (row.isNew) {
-        entries.push(
-          isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
-        );
-        continue;
-      }
-      const original = baseById.get(row.id);
-      if (!original) continue;
-      const titleChanged = title !== original.title;
-      const pagesChanged =
-        isPdf && (row.fromPage !== original.fromPage || row.toPage !== original.toPage);
-      if (!titleChanged && !pagesChanged) continue;
-      entries.push(
-        isPdf
-          ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage }
-          : { id: row.id, title }
-      );
-    }
-
-    try {
-      await app.saveSectionEdits(entries);
-      close();
-    } catch (err) {
-      showErrors([err.message]);
-    }
-  }
-
-  openModal((close) => {
-    drawList();
-    return el(
-      'div',
-      {},
-      el('h2', { text: 'Edit sections' }),
-      el('p', {
-        class: 'sub',
-        text: isPdf
-          ? 'Rename headers, adjust page ranges, split, merge, add, or remove sections. Edits are stored with your notes — the file itself never changes. A section’s summary regenerates automatically when its pages change.'
-          : 'Rename or remove section headers. Page ranges are only editable for PDFs — these sections come from the document’s headings. Edits are stored with your notes; the file itself never changes.',
-      }),
-      list,
-      isPdf
-        ? el('button', {
-            class: 'link-btn',
-            text: '+ Add section',
-            style: 'margin:2px 0 8px;',
-            onclick: () => {
-              rows.push({
-                key: uid('se'),
-                id: nextCustomId(usedIds()),
-                title: '',
-                fromPage: 1,
-                toPage: numPages ?? 1,
-                isNew: true,
-              });
-              drawList();
-            },
-          })
-        : null,
-      errorBox,
-      el(
-        'div',
-        { class: 'modal-actions' },
-        el('button', { class: 'btn', text: 'Cancel', onclick: close }),
-        el('button', {
-          class: 'btn btn-primary',
-          text: 'Save changes',
-          onclick: () => onSave(close),
-        })
       )
     );
-  });
+  }
+  return wrap;
 }
 
 /* ------------------------------------------------------------------ */

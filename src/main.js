@@ -55,7 +55,7 @@ import {
   SINGLE_SHOT_MAX_CHARS,
 } from './chunks.js';
 import { describeRange } from './anchor/text.js';
-import { renderHighlights, renderCards, renderSummary, renderAsk, openSectionEditor } from './ui/panels.js';
+import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
 import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
@@ -151,7 +151,6 @@ const app = {
   generateOverview,
   generateSection,
   goToSection,
-  openSectionEditor: editSections,
   saveSectionEdits,
   exportAnki,
   refreshHighlights,
@@ -3035,11 +3034,6 @@ async function goToSection(section) {
   if (section.el?.scrollIntoView) {
     section.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
-}
-
-/** Open the Summary tab section editor for the current reading. */
-function editSections() {
-  openSectionEditor(app);
 }
 
 /**
