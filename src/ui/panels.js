@@ -1186,6 +1186,25 @@ export function renderAsk(host, app) {
   if (app.pending.chat) {
     thread.append(el('div', { class: 'msg assistant' }, thinkingIndicator('Thinking')));
   }
+  // Citation links and quote blocks deep-link into the document: [p. N] jumps
+  // to the page, [§ "Title"] to the section, and clicking a quoted block
+  // scrolls to the passage it quotes. A click that leaves a text selection
+  // (selecting quote text for a notecard) never jumps.
+  thread.addEventListener('click', (event) => {
+    const cite = event.target.closest('a.cite');
+    if (cite) {
+      event.preventDefault();
+      if (cite.dataset.page) app.jumpToPage(Number(cite.dataset.page));
+      else if (cite.dataset.section) app.jumpToSectionTitle(cite.dataset.section);
+      return;
+    }
+    const quote = event.target.closest('blockquote.quote');
+    if (quote && window.getSelection()?.isCollapsed !== false) {
+      const clone = quote.cloneNode(true);
+      clone.querySelectorAll('a.cite').forEach((node) => node.remove());
+      app.jumpToQuote(clone.textContent.trim());
+    }
+  });
   host.append(thread);
   host.append(composer(app, conversation));
 

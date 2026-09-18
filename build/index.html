@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' app:; script-src 'self' app:; style-src 'self' app: 'unsafe-inline'; img-src 'self' app: data: blob:; font-src 'self' app: data:; connect-src 'self' app: blob: data:; worker-src 'self' app: blob:;"
+    />
+    <title>Marginalia</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="titlebar">
+        <div class="titlebar-drag"></div>
+        <div class="titlebar-inner">
+          <div class="doc-identity">
+            <button class="btn btn-ghost" id="btn-home" title="Library" hidden>← Library</button>
+            <span class="doc-name" id="doc-name"></span>
+            <span class="doc-badge" id="doc-badge" hidden></span>
+          </div>
+          <div class="titlebar-actions">
+            <div class="zoom-controls" id="zoom-controls" hidden>
+              <button class="btn btn-icon" id="zoom-out" title="Zoom out">−</button>
+              <span class="zoom-level" id="zoom-level">100%</span>
+              <button class="btn btn-icon" id="zoom-in" title="Zoom in">+</button>
+            </div>
+            <button class="btn btn-toggle" id="btn-notes" title="Notes (⌘⇧N)" aria-pressed="false" hidden>
+              Notes
+            </button>
+            <button class="btn" id="btn-export" hidden>Export cards</button>
+            <button class="btn btn-icon" id="btn-settings" title="Settings">⚙</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Library / start screen -->
+      <main class="library" id="library">
+        <div class="library-inner">
+          <h1>Marginalia</h1>
+          <p class="lede">
+            Read PDFs, web pages, and Word documents. Highlight, annotate, ask questions, and
+            turn what you highlight into flashcards. Opening a file copies it into the app's
+            library, and everything you add is saved beside that copy — your original is never touched.
+          </p>
+          <div class="dropzone" id="dropzone">
+            <strong>Drop a document here</strong>
+            <span>PDF · HTML · DOCX</span>
+            <button class="btn btn-primary" id="btn-open">Choose a file…</button>
+          </div>
+          <section class="folders" id="folders">
+            <div class="folders-head">
+              <h2>Folders</h2>
+              <button class="link-btn" id="btn-new-folder">+ New folder</button>
+            </div>
+            <ul id="folders-list"></ul>
+          </section>
+          <section class="recents" id="recents" hidden>
+            <h2>Library</h2>
+            <ul id="recents-list"></ul>
+          </section>
+        </div>
+      </main>
+
+      <!-- A folder: the readings for one class -->
+      <main class="folder" id="folder" hidden></main>
+
+      <!-- Reader -->
+      <main class="reader" id="reader" hidden>
+        <div class="viewer" id="viewer">
+          <div class="viewer-scroll" id="viewer-scroll"></div>
+          <div class="viewer-status" id="viewer-status" hidden></div>
+          <div class="viewer-loading" id="viewer-loading" hidden>
+            <div class="spinner"></div>
+            <span id="viewer-loading-text">Opening…</span>
+          </div>
+        </div>
+
+        <div
+          class="pane-resize"
+          id="pane-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the panel"
+          tabindex="0"
+          title="Drag to resize · double-click to reset"
+        ></div>
+
+        <aside class="sidebar" id="sidebar">
+          <nav class="tabs" role="tablist">
+            <button class="tab is-active" data-tab="summary" role="tab">Summary</button>
+            <button class="tab" data-tab="highlights" role="tab">
+              Highlights <span class="count" id="count-highlights">0</span>
+            </button>
+            <button class="tab" data-tab="cards" role="tab">
+              Cards <span class="count" id="count-cards">0</span>
+            </button>
+            <button class="tab" data-tab="quiz" role="tab">
+              Quiz <span class="count" id="count-quiz">0</span>
+            </button>
+            <button class="tab" data-tab="ask" role="tab">Ask</button>
+          </nav>
+          <div class="tab-panels">
+            <section class="panel is-active" data-panel="summary" id="panel-summary"></section>
+            <section class="panel" data-panel="highlights" id="panel-highlights"></section>
+            <section class="panel" data-panel="cards" id="panel-cards"></section>
+            <section class="panel" data-panel="quiz" id="panel-quiz"></section>
+            <section class="panel" data-panel="ask" id="panel-ask"></section>
+          </div>
+        </aside>
+
+        <!-- The notes sheet: takes the right side over from the sidebar. -->
+        <aside class="notes-pane" id="notes-pane" hidden></aside>
+      </main>
+
+      <!-- Floating selection toolbar -->
+      <div class="selection-toolbar" id="selection-toolbar" hidden>
+        <button class="tool" data-action="note" title="Add a note">Note</button>
+        <button class="tool" data-action="card" title="Make a flashcard">Card</button>
+        <button class="tool" data-action="explain" title="Explain this">Explain</button>
+        <span class="divider"></span>
+        <div class="swatches" id="swatches"></div>
+      </div>
+
+      <!-- Floating toolbar for selections inside Ask answers -->
+      <div class="ask-toolbar" id="ask-toolbar" hidden>
+        <button class="tool" data-action="card" title="Make a flashcard from the selected text">Create notecard</button>
+      </div>
+
+      <div class="modal-backdrop" id="modal-backdrop" hidden>
+        <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+      </div>
+
+      <div class="toasts" id="toasts"></div>
+    </div>
+
+    <script type="module" src="renderer.js"></script>
+  </body>
+</html>

@@ -173,10 +173,25 @@ export async function summarizeSection({ title, sectionTitle, text }) {
 }
 
 /**
- * Passage-scoped Q&A. `history` is prior turns for this passage so follow-up
- * questions keep their thread.
+ * Citation rules appended to the Ask system prompt. Citations stay sparse by
+ * design: only direct quotes and specific facts taken from the document get
+ * one, never the model's own explanations or reasoning. The renderer turns
+ * [p. N] and [§ "Title"] into links that jump to the source, and blockquotes
+ * into clickable quote blocks.
  */
-export async function explain({ docTitle, passage, question, history = [] }) {
+const CITATION_RULES =
+  ' When you quote the document or state a specific fact from it, cite where it came from. ' +
+  'For a PDF the text includes [page N] markers: write the citation as [p. N] right after the claim, e.g. [p. 3]. ' +
+  'For an HTML or Word document the text marks sections as [§ "Section Title"]: cite the section instead, e.g. [§ "Methods"]. ' +
+  'Put any direct quotation in a Markdown blockquote (each line starting with >) and place its citation right after the quote. ' +
+  'Only cite quotes and specific facts taken from the document — never cite your own explanations or reasoning.';
+
+/**
+ * Passage-scoped Q&A. `history` is prior turns for this passage so follow-up
+ * questions keep their thread. `sourceLabel` (e.g. "p. 4" or '§ "Methods"')
+ * tells the model where the passage comes from so its citations are exact.
+ */
+export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
   const settings = getSettings();
   const messages = [];
 
@@ -188,6 +203,10 @@ export async function explain({ docTitle, passage, question, history = [] }) {
       '"""',
       clamp(passage, Math.min(settings.maxContextChars, 40000)),
       '"""',
+      '',
+      sourceLabel
+        ? `This passage comes from ${sourceLabel} of the document — use that in your citations.`
+        : 'This passage comes from the document as a whole.',
       '',
       question ||
         'Explain this passage. What is it actually saying, what background do I need, and ' +
@@ -206,6 +225,7 @@ export async function explain({ docTitle, passage, question, history = [] }) {
   return chat({
     system:
       READER_SYSTEM +
+      CITATION_RULES +
       ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
       'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
     messages,
