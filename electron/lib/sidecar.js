@@ -16,6 +16,10 @@ export function emptySidecar(filePath = '') {
       name: filePath ? path.basename(filePath) : '',
       contentHash: null,
       docType: null,
+      // User-edited Summary tab section headers (rename / re-range / split /
+      // merge / add / remove). Trusted only while the content hash matches.
+      customSections: null,
+      customSectionsHash: null,
     },
     createdAt: now,
     updatedAt: now,

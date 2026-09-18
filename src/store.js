@@ -198,6 +198,17 @@ export function getSectionSummary(sectionId) {
   return state.sidecar?.summary.sections.find((item) => item.id === sectionId) ?? null;
 }
 
+/** Drop a stored section summary (its pages were redefined or it was removed). */
+export function removeSectionSummary(sectionId) {
+  const sections = state.sidecar?.summary?.sections;
+  if (!Array.isArray(sections)) return;
+  const index = sections.findIndex((item) => item.id === sectionId);
+  if (index < 0) return;
+  sections.splice(index, 1);
+  persist();
+  emit('summary');
+}
+
 /* ---------------- quizzes ---------------- */
 
 export function saveQuiz(quiz) {

@@ -1751,14 +1751,16 @@ button.tag {
   color: var(--accent);
 }
 
-.section-goto {
+.section-goto,
+.section-edit {
   flex: 0 0 auto;
   font-size: 12px;
   color: var(--text-faint);
   white-space: nowrap;
   cursor: pointer;
 }
-.section-goto:hover {
+.section-goto:hover,
+.section-edit:hover {
   color: var(--accent);
   text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
 }
@@ -1768,6 +1770,89 @@ button.tag {
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-dim);
+}
+
+/* ---------------- section editor ---------------- */
+
+.se-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 44vh;
+  overflow-y: auto;
+  margin: 4px 0 8px;
+}
+
+.se-row {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 8px 10px;
+}
+
+.se-row-main {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.se-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.se-pages {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.se-page {
+  width: 62px;
+  font: inherit;
+  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.se-page:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.se-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.se-split {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.se-error {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--danger);
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+
+.se-error[hidden] {
+  display: none;
 }
 
 /* ask / chat */

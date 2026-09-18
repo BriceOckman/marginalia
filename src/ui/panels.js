@@ -9,12 +9,13 @@ import {
   getConversation,
   removeConversation,
 } from '../store.js';
-import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce } from '../util.js';
+import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce, openModal, uid } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
 import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
 import { openLabelMenu } from './labelmenu.js';
+import { nextCustomId, validateCustomSection, CUSTOM_ID_PREFIX } from '../sections.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -1052,6 +1053,15 @@ function sectionItem(section, app) {
     },
     caret,
     el('span', { class: 'section-title', text: section.title, title: section.title }),
+    el('span', {
+      class: 'section-edit',
+      text: 'edit',
+      title: 'Rename, re-range, split, merge, add, or remove sections',
+      onclick: (event) => {
+        event.stopPropagation();
+        app.openSectionEditor();
+      },
+    }),
     section.scope
       ? el('span', {
           class: 'section-goto',
@@ -1067,6 +1077,281 @@ function sectionItem(section, app) {
   wrap.append(head, body);
   draw();
   return wrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Section editor                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Modal editor for the Summary tab's section headers: rename, adjust page
+ * ranges (PDF only), split, merge, add, and remove sections. Nothing here
+ * touches the file — edits are saved to the sidecar via app.saveSectionEdits.
+ */
+export function openSectionEditor(app) {
+  const base = app.baseSections ?? [];
+  const doc = state.sidecar?.document;
+  const isPdf = doc?.docType === 'pdf';
+  const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
+
+  // Working rows, seeded from the currently resolved (edit-applied) sections.
+  let rows = (app.sections ?? []).map((section) => ({
+    key: uid('se'),
+    id: section.id,
+    title: section.title,
+    fromPage: section.fromPage,
+    toPage: section.toPage,
+    isNew: section.id.startsWith(CUSTOM_ID_PREFIX),
+  }));
+  // Derived sections the user removed; committed as { id, removed: true }.
+  const removedDerived = [];
+  // Row key whose "split at page" form is open.
+  let splitKey = null;
+
+  const list = el('div', { class: 'se-list' });
+  const errorBox = el('div', { class: 'se-error', hidden: true });
+
+  const usedIds = () => [...(doc?.customSections ?? []), ...rows];
+  const showErrors = (problems) => {
+    errorBox.hidden = false;
+    errorBox.replaceChildren(...problems.map((problem) => el('div', { text: problem })));
+  };
+
+  function drawList() {
+    list.replaceChildren();
+    if (rows.length === 0) {
+      list.append(el('div', { class: 'empty', text: 'No sections. Add one below.' }));
+    }
+    rows.forEach((row, index) => list.append(rowEditor(row, index)));
+  }
+
+  function readInt(value) {
+    const n = Number.parseInt(value, 10);
+    return Number.isInteger(n) ? n : NaN;
+  }
+
+  function rowEditor(row, index) {
+    const titleInput = el('input', {
+      class: 'se-title',
+      type: 'text',
+      value: row.title,
+      placeholder: 'Section title',
+      oninput: (event) => {
+        row.title = event.target.value;
+      },
+    });
+
+    const top = el(
+      'div',
+      { class: 'se-row-main' },
+      titleInput,
+      isPdf
+        ? el(
+            'span',
+            { class: 'se-pages' },
+            el('input', {
+              class: 'se-page',
+              type: 'number',
+              min: 1,
+              max: numPages ?? undefined,
+              value: row.fromPage,
+              'aria-label': 'First page',
+              oninput: (event) => {
+                row.fromPage = readInt(event.target.value);
+              },
+            }),
+            '–',
+            el('input', {
+              class: 'se-page',
+              type: 'number',
+              min: 1,
+              max: numPages ?? undefined,
+              value: row.toPage,
+              'aria-label': 'Last page',
+              oninput: (event) => {
+                row.toPage = readInt(event.target.value);
+              },
+            })
+          )
+        : null
+    );
+
+    const actions = el(
+      'div',
+      { class: 'se-actions' },
+      isPdf
+        ? el('button', {
+            class: 'link-btn',
+            text: 'Split…',
+            onclick: () => {
+              splitKey = splitKey === row.key ? null : row.key;
+              drawList();
+            },
+          })
+        : null,
+      isPdf && index < rows.length - 1
+        ? el('button', {
+            class: 'link-btn',
+            text: 'Merge with next',
+            title: 'Fold the next section into this one',
+            onclick: () => {
+              const next = rows[index + 1];
+              row.toPage = next.toPage;
+              if (!next.isNew) removedDerived.push(next.id);
+              rows.splice(index + 1, 1);
+              drawList();
+            },
+          })
+        : null,
+      el('button', {
+        class: 'link-btn danger',
+        text: 'Remove',
+        onclick: () => {
+          if (!row.isNew) removedDerived.push(row.id);
+          rows = rows.filter((item) => item.key !== row.key);
+          drawList();
+        },
+      })
+    );
+
+    const wrap = el('div', { class: 'se-row' }, top, actions);
+
+    if (splitKey === row.key) {
+      const splitInput = el('input', {
+        class: 'se-page',
+        type: 'number',
+        min: row.fromPage,
+        max: row.toPage,
+        value: Math.floor((row.fromPage + row.toPage) / 2),
+        'aria-label': 'Split after page',
+      });
+      wrap.append(
+        el(
+          'div',
+          { class: 'se-split' },
+          'Split after page',
+          splitInput,
+          el('button', {
+            class: 'btn',
+            text: 'Split',
+            onclick: () => {
+              const at = readInt(splitInput.value);
+              if (!Number.isInteger(at) || at < row.fromPage || at >= row.toPage) {
+                showErrors([`Split page must be between ${row.fromPage} and ${row.toPage - 1}.`]);
+                return;
+              }
+              errorBox.hidden = true;
+              const second = {
+                key: uid('se'),
+                id: nextCustomId(usedIds()),
+                title: row.title,
+                fromPage: at + 1,
+                toPage: row.toPage,
+                isNew: true,
+              };
+              row.toPage = at;
+              rows.splice(index + 1, 0, second);
+              splitKey = null;
+              drawList();
+            },
+          })
+        )
+      );
+    }
+
+    return wrap;
+  }
+
+  async function onSave(close) {
+    const problems = [];
+    rows.forEach((row, index) => {
+      const err = validateCustomSection(
+        { title: row.title, fromPage: row.fromPage, toPage: row.toPage },
+        { numPages }
+      );
+      if (err) problems.push(`Section ${index + 1} (“${row.title.trim() || 'untitled'}”): ${err}`);
+    });
+    if (problems.length > 0) {
+      showErrors(problems);
+      return;
+    }
+    errorBox.hidden = true;
+
+    const baseById = new Map(base.map((section) => [section.id, section]));
+    const entries = removedDerived.map((id) => ({ id, removed: true }));
+    for (const row of rows) {
+      const title = row.title.trim();
+      if (row.isNew) {
+        entries.push(
+          isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
+        );
+        continue;
+      }
+      const original = baseById.get(row.id);
+      if (!original) continue;
+      const titleChanged = title !== original.title;
+      const pagesChanged =
+        isPdf && (row.fromPage !== original.fromPage || row.toPage !== original.toPage);
+      if (!titleChanged && !pagesChanged) continue;
+      entries.push(
+        isPdf
+          ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage }
+          : { id: row.id, title }
+      );
+    }
+
+    try {
+      await app.saveSectionEdits(entries);
+      close();
+    } catch (err) {
+      showErrors([err.message]);
+    }
+  }
+
+  openModal((close) => {
+    drawList();
+    return el(
+      'div',
+      {},
+      el('h2', { text: 'Edit sections' }),
+      el('p', {
+        class: 'sub',
+        text: isPdf
+          ? 'Rename headers, adjust page ranges, split, merge, add, or remove sections. Edits are stored with your notes — the file itself never changes. A section’s summary regenerates automatically when its pages change.'
+          : 'Rename or remove section headers. Page ranges are only editable for PDFs — these sections come from the document’s headings. Edits are stored with your notes; the file itself never changes.',
+      }),
+      list,
+      isPdf
+        ? el('button', {
+            class: 'link-btn',
+            text: '+ Add section',
+            style: 'margin:2px 0 8px;',
+            onclick: () => {
+              rows.push({
+                key: uid('se'),
+                id: nextCustomId(usedIds()),
+                title: '',
+                fromPage: 1,
+                toPage: numPages ?? 1,
+                isNew: true,
+              });
+              drawList();
+            },
+          })
+        : null,
+      errorBox,
+      el(
+        'div',
+        { class: 'modal-actions' },
+        el('button', { class: 'btn', text: 'Cancel', onclick: close }),
+        el('button', {
+          class: 'btn btn-primary',
+          text: 'Save changes',
+          onclick: () => onSave(close),
+        })
+      )
+    );
+  });
 }
 
 /* ------------------------------------------------------------------ */
