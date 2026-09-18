@@ -169,22 +169,34 @@ export function findPhrase(text, phrase) {
   const needle = String(phrase ?? '').trim();
   if (!needle) return null;
 
-  for (const flags of ['u', 'iu']) {
-    try {
-      const match = new RegExp(phrasePattern(needle), flags).exec(text);
-      if (match) return { start: match.index, end: match.index + match[0].length };
-    } catch {
-      /* an unusual needle broke the regex; fall through */
+  const tryPattern = (fragment) => {
+    for (const flags of ['u', 'iu']) {
+      try {
+        const match = new RegExp(phrasePattern(fragment), flags).exec(text);
+        if (match) return { start: match.index, end: match.index + match[0].length };
+      } catch {
+        /* an unusual fragment broke the regex; fall through */
+      }
     }
-  }
+    return null;
+  };
 
+  // The full phrase first: exact, then case-insensitive.
+  const full = tryPattern(needle);
+  if (full) return full;
+
+  // A model quote sometimes trims a closing clause, so fall back to
+  // progressively shorter leading fragments, longest first. Iterative, not
+  // recursive: every fragment length is scanned exactly once, so even a very
+  // long quote stays linear in its word count. (The old recursion re-ran the
+  // whole fallback for every shorter prefix of every prefix — quadratic —
+  // which froze the app when a long quote didn't match.)
   if (needle.length > 40) {
     const words = needle.split(/\s+/);
-    while (words.length > 4) {
-      words.pop();
-      const fragment = words.join(' ');
+    for (let count = words.length - 1; count >= 4; count -= 1) {
+      const fragment = words.slice(0, count).join(' ');
       if (fragment.length < 24) break;
-      const hit = findPhrase(text, fragment);
+      const hit = tryPattern(fragment);
       if (hit) return hit;
     }
   }
