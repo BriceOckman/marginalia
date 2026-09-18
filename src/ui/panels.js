@@ -9,7 +9,7 @@ import {
   getConversation,
   removeConversation,
 } from '../store.js';
-import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce } from '../util.js';
+import { el, renderMarkdown, relativeTime, truncate, thinkingIndicator, debounce, computeRows, COMPOSER_MIN_ROWS } from '../util.js';
 import { filterCards, markSegments, newestFirst } from '../cardsearch.js';
 import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
@@ -1196,17 +1196,39 @@ export function renderAsk(host, app) {
 
 function composer(app, conversation) {
   const textarea = el('textarea', {
-    rows: 2,
+    rows: COMPOSER_MIN_ROWS,
     placeholder: conversation ? 'Ask a follow-up…' : 'Ask a question about this document…',
   });
+
+  const resetSize = () => {
+    textarea.style.height = '';
+    textarea.rows = COMPOSER_MIN_ROWS;
+  };
+
+  const autoGrow = () => {
+    // Collapse to the resting size first so deleting text shrinks the box,
+    // then measure the true content height and grow from there.
+    textarea.style.height = '';
+    textarea.rows = COMPOSER_MIN_ROWS;
+    const cs = getComputedStyle(textarea);
+    let lineHeight = parseFloat(cs.lineHeight);
+    if (!(lineHeight > 0)) {
+      const fontSize = parseFloat(cs.fontSize);
+      lineHeight = fontSize > 0 ? fontSize * 1.4 : 18;
+    }
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    textarea.rows = computeRows(textarea.scrollHeight - padY, lineHeight);
+  };
 
   const send = () => {
     const question = textarea.value.trim();
     if (!question) return;
     textarea.value = '';
+    resetSize();
     app.ask(question, conversation);
   };
 
+  textarea.addEventListener('input', autoGrow);
   textarea.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
