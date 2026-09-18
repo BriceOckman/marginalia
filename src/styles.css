@@ -1818,6 +1818,11 @@ button.tag {
   padding-top: 10px;
 }
 
+.composer textarea {
+  max-height: 15em; /* backstop above the 8-row autogrow cap */
+  overflow-y: auto;
+}
+
 textarea,
 input[type='text'],
 input[type='password'],
