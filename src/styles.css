@@ -422,6 +422,24 @@ body.platform-darwin .titlebar-inner {
   outline: none;
 }
 
+/* The pane snapped fully closed: the divider column stays behind as a thin
+   edge handle. The last column collapses to nothing and whichever pane is
+   showing — tabs or notes sheet — is hidden, not just squeezed. */
+.reader.pane-closed {
+  grid-template-columns: 1fr 5px 0px;
+}
+
+.reader.pane-closed .sidebar,
+.reader.pane-closed .notes-pane {
+  display: none;
+}
+
+/* A shut divider should read as something to grab, not a stray hairline. */
+.reader.pane-closed .pane-resize {
+  background: var(--border-strong);
+  cursor: ew-resize;
+}
+
 /* While dragging, the cursor holds everywhere and nothing selects. */
 body.is-resizing {
   cursor: col-resize;

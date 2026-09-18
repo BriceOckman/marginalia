@@ -13,6 +13,9 @@ const DEFAULTS = {
   // The width of the pane on the right of the reader, in px. The renderer
   // clamps it to the window it actually has; this is only what was last set.
   paneWidth: 420,
+  // Whether the right-hand pane is snapped fully closed. The last open width
+  // stays in paneWidth so reopening restores it.
+  paneClosed: false,
 };
 
 function userDataFile(name) {
@@ -72,6 +75,7 @@ export function getSettings() {
     requestTimeoutMs: s.requestTimeoutMs,
     reasoningEffort: s.reasoningEffort,
     paneWidth: s.paneWidth,
+    paneClosed: Boolean(s.paneClosed),
     hasApiKey: Boolean(key),
     apiKeyHint: key ? `…${key.slice(-4)}` : null,
     keyStorage: s.apiKeyEncrypted ? 'encrypted' : s.apiKeyPlain ? 'plaintext' : 'none',
@@ -82,7 +86,7 @@ export function setSettings(patch = {}) {
   const current = rawSettings();
   const next = { ...current };
 
-  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'paneWidth']) {
+  for (const field of ['model', 'autoOverview', 'autoStudy', 'autoStudyMaxPages', 'maxContextChars', 'requestTimeoutMs', 'reasoningEffort', 'paneWidth', 'paneClosed']) {
     if (patch[field] !== undefined) next[field] = patch[field];
   }
 
