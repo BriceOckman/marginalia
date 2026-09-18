@@ -1278,6 +1278,7 @@ async function runPaneResize() {
 
   const viewport = 1600;
   let width = DEFAULT_PANE_WIDTH;
+  let closed = false;
   const committed = [];
   const resizer = createPaneResizer({
     handle,
@@ -1286,6 +1287,10 @@ async function runPaneResize() {
     },
     commit: (next) => committed.push(next),
     current: () => width,
+    isClosed: () => closed,
+    setClosed: (next) => {
+      closed = next;
+    },
     viewport: () => viewport,
   });
 
@@ -1305,10 +1310,10 @@ async function runPaneResize() {
   check('and the divider goes back to being a divider', !handle.classList.contains('is-dragging') && !resizer.isDragging());
   check('the window selects text again', !document.body.classList.contains('is-resizing'));
 
-  // Dragging past the end stops at the bound instead of inverting.
-  drag(1000, [1595]);
+  // Dragging to a narrow but deliberate width stops at the bound instead of inverting.
+  drag(1000, [1320]);
   window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-  check('dragging past the edge stops at the minimum', width === MIN_PANE_WIDTH, { width });
+  check('dragging to the edge stops at the minimum', width === MIN_PANE_WIDTH, { width });
 
   // A move after the gesture has ended must not move anything.
   const settled = width;
@@ -1330,6 +1335,27 @@ async function runPaneResize() {
   // A right-click on the divider is not a drag.
   handle.dispatchEvent(new PointerEvent('pointerdown', { button: 2, clientX: 900, bubbles: true }));
   check('a right-click does not start a drag', !resizer.isDragging());
+
+  // Dragging below the snap threshold snaps the pane fully closed.
+  drag(1180, [1500]);
+  check('dragging below the snap point snaps the pane shut', closed === true, { closed });
+  check('the shut pane applies no width of its own', width === DEFAULT_PANE_WIDTH, { width });
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('a closed gesture remembers no width', committed.length === 5, { committed });
+
+  // Dragging the shut handle back out reopens the pane at the dragged width.
+  drag(1595, [1100]);
+  check('dragging the shut handle out reopens the pane', closed === false && width === 500, { closed, width });
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('reopening remembers the new width', committed.length === 6 && committed[5] === 500, { committed });
+
+  // A click (no drag) on the shut divider reopens it at the last width.
+  drag(1100, [1500]);
+  check('the pane is shut again', closed === true, { closed });
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 1595, bubbles: true }));
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  check('a click on the shut divider reopens it', closed === false && width === 500, { closed, width });
 
   resizer.destroy();
   handle.remove();
