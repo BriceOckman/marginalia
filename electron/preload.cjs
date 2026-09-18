@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   getPathForFile: (file) => webUtils.getPathForFile(file),
 
   openDocumentDialog: () => call('dialog:openDocument'),
+  openDocumentsDialog: () => call('dialog:openDocuments'),
   saveFileDialog: (opts) => call('dialog:saveFile', opts),
 
   // Library: documents are copied in on import and addressed by id after that.
