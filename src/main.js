@@ -57,6 +57,7 @@ import { describeRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
+import { wireReopenTab } from './ui/reopentab.js';
 import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
 import {
   HIGHLIGHT_TYPES,
@@ -201,9 +202,9 @@ async function boot() {
   document.body.classList.add(`platform-${window.api.platform}`);
   app.settings = await window.api.getSettings();
   state.settings = app.settings;
+  wirePaneResize();
   applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
   if (app.settings.paneClosed) setPaneClosed(true);
-  wirePaneResize();
   app.autoStudy = createAutoStudy({
     onStatus: showViewerStatus,
     onChange: (scope) => {
@@ -989,6 +990,8 @@ async function renderFolders() {
 let paneWidth = DEFAULT_PANE_WIDTH;
 /** The whole right-hand pane snapped shut; the divider stays as an edge handle. */
 let paneClosed = false;
+/** Wired in wirePaneResize; shows the reopen tab when the pane snaps shut. */
+let reopenTabApi = null;
 
 function applyPaneWidth(width) {
   paneWidth = width;
@@ -1011,6 +1014,7 @@ function setPaneClosed(closed) {
     document.documentElement.style.setProperty('--pane-width', '0px');
     dom.paneResize?.setAttribute('aria-valuenow', '0');
     dom.paneResize?.setAttribute('title', 'Sidebar closed — drag or click to reopen');
+    reopenTabApi?.flash();
   } else {
     applyPaneWidth(clampPaneWidth(paneWidth, window.innerWidth));
     dom.paneResize?.setAttribute('title', 'Drag to resize · double-click to reset');
@@ -1033,7 +1037,7 @@ function wirePaneResize() {
   dom.paneResize.setAttribute('aria-valuemin', '0');
   dom.paneResize.setAttribute('aria-valuemax', String(MAX_PANE_WIDTH));
 
-  createPaneResizer({
+  const paneResizer = createPaneResizer({
     handle: dom.paneResize,
     apply: applyPaneWidth,
     commit: (width) => {
@@ -1044,6 +1048,15 @@ function wirePaneResize() {
     current: () => paneWidth,
     isClosed: () => paneClosed,
     setClosed: setPaneClosed,
+  });
+
+  // The reopen tab pops out when the pointer nears the right edge of a shut
+  // pane, and tucks back away otherwise. It is part of the divider handle,
+  // so grabbing it drags the pane back open like the handle itself.
+  reopenTabApi = wireReopenTab({
+    handle: dom.paneResize,
+    isClosed: () => paneClosed,
+    isDragging: () => paneResizer.isDragging(),
   });
 
   // A window that shrinks below what the stored width allows gives the

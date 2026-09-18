@@ -1362,6 +1362,62 @@ async function runPaneResize() {
 }
 
 /**
+ * The reopen tab: when the pane is shut, a grab tab pops out of the right
+ * edge as the pointer nears it — about 30% of the side height, centered —
+ * so the way back is obvious. This runs against the real markup and the
+ * real stylesheet.
+ */
+async function runReopenTab() {
+  const { wireReopenTab } = await import('../../src/ui/reopentab.js');
+
+  const reader = document.createElement('div');
+  reader.className = 'reader pane-closed';
+  reader.innerHTML =
+    '<div class="pane-resize" id="pane-resize"><span class="pane-reopen-tab" aria-hidden="true">‹</span></div>' +
+    '<aside class="sidebar" id="sidebar"></aside>';
+  document.body.append(reader);
+  const handle = reader.querySelector('.pane-resize');
+  const tab = handle.querySelector('.pane-reopen-tab');
+
+  let closed = true;
+  let dragging = false;
+  const api = wireReopenTab({
+    handle,
+    isClosed: () => closed,
+    isDragging: () => dragging,
+    viewport: () => window.innerWidth,
+  });
+
+  const near = window.innerWidth - 10;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: near, bubbles: true }));
+  check('the reopen tab pops out near the right edge', tab.classList.contains('is-visible'));
+  await new Promise((r) => setTimeout(r, 250));
+  const painted = getComputedStyle(tab);
+  check('and it is actually painted', painted.opacity === '1', { opacity: painted.opacity });
+  const height = parseFloat(painted.height);
+  check('it spans about 30% of the side height', Math.abs(height - window.innerHeight * 0.3) < 3, { height });
+  const rect = tab.getBoundingClientRect();
+  check('it protrudes from the right edge', rect.right <= window.innerWidth + 1 && rect.right > window.innerWidth - 40, {
+    right: Math.round(rect.right),
+  });
+
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 100, bubbles: true }));
+  check('it tucks away when the pointer leaves', !tab.classList.contains('is-visible'));
+
+  dragging = true;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: near, bubbles: true }));
+  check('it stays tucked during a drag', !tab.classList.contains('is-visible'));
+  dragging = false;
+
+  closed = false;
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: near, bubbles: true }));
+  check('it never shows while the pane is open', !tab.classList.contains('is-visible'));
+
+  api.destroy();
+  reader.remove();
+}
+
+/**
  * A note is written by clicking the highlight and typing: no button to press,
  * no Save. It must also survive the panel redrawing — making a highlight emits
  * twice, once for the annotation and once for the debounced "saved" after it
@@ -2067,6 +2123,7 @@ async function runHtml() {
   await runCardSearch();
   await runNoteEditor(viewer);
   await runPaneResize();
+  await runReopenTab();
   await runFolder();
 
   result.rendered = true;
