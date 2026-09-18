@@ -15,7 +15,7 @@ import { reviewQueue, liveIndex } from '../cardreview.js';
 import { labelOf, isKnownLabel, withLabel, KNOWN_LABELS } from '../cardlabel.js';
 import { HIGHLIGHT_TYPES, typeOf, typePatch, customTypesUsed, isBuiltInType } from '../hltypes.js';
 import { openLabelMenu } from './labelmenu.js';
-import { validateCustomSection, nextCustomId, CUSTOM_ID_PREFIX } from '../sections.js';
+import { validateCustomSection, nextCustomId, freshCustomSections, buildSectionEntries, CUSTOM_ID_PREFIX } from '../sections.js';
 
 const COLOR_VAR = {
   yellow: 'var(--hl-yellow-solid)',
@@ -1172,7 +1172,6 @@ async function commitSectionEdits(app) {
   const isPdf = doc?.docType === 'pdf';
   const numPages = isPdf ? app.viewer?.pageCount ?? null : null;
   const base = app.baseSections ?? [];
-  const baseById = new Map(base.map((section) => [section.id, section]));
 
   const problems = [];
   sectionEdit.rows.forEach((row, index) => {
@@ -1188,24 +1187,19 @@ async function commitSectionEdits(app) {
     return;
   }
 
-  const entries = sectionEdit.removed.map((id) => ({ id, removed: true }));
-  for (const row of sectionEdit.rows) {
-    const title = String(row.title).trim();
-    if (row.isCustom) {
-      entries.push(
-        isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
-      );
-      continue;
-    }
-    const original = baseById.get(row.id);
-    if (!original) continue;
-    const titleChanged = title !== original.title;
-    const pagesChanged = isPdf && (row.fromPage !== original.fromPage || row.toPage !== original.toPage);
-    if (!titleChanged && !pagesChanged) continue;
-    entries.push(
-      isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
-    );
-  }
+  const entries = buildSectionEntries({
+    // Entries are the whole saved slot: carry forward removals committed by
+    // earlier sessions so a no-change Done cannot resurrect deleted sections.
+    removedIds: [
+      ...freshCustomSections(state.sidecar?.document)
+        .filter((entry) => entry.removed)
+        .map((entry) => entry.id),
+      ...sectionEdit.removed,
+    ],
+    rows: sectionEdit.rows,
+    baseSections: base,
+    isPdf,
+  });
 
   const finished = sectionEdit;
   sectionEdit = null;

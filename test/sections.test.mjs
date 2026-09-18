@@ -8,6 +8,7 @@ import {
   validateCustomSection,
   nextCustomId,
   diffSectionEdits,
+  buildSectionEntries,
 } from '../src/sections.js';
 
 const pdfDoc = (customSections, contentHash = 'hash1') => ({
@@ -148,4 +149,55 @@ test('freshCustomSections respects presence and hash', () => {
   const edits = [{ id: 'outline:0:1', title: 'X' }];
   assert.deepEqual(freshCustomSections(pdfDoc(edits)), edits);
   assert.deepEqual(freshCustomSections(pdfDoc(edits, 'other')), []);
+});
+
+test('buildSectionEntries keeps title-only, range, and added rows; drops unchanged', () => {
+  const rows = [
+    { id: 'outline:0:1', title: 'Intro', fromPage: 1, toPage: 3, isCustom: false }, // unchanged
+    { id: 'outline:1:4', title: 'First chapter', fromPage: 4, toPage: 10, isCustom: false }, // renamed
+    { id: 'custom:1', title: 'New', fromPage: 11, toPage: 12, isCustom: true }, // added
+  ];
+  assert.deepEqual(
+    buildSectionEntries({ rows, baseSections: base, isPdf: true }),
+    [
+      { id: 'outline:1:4', title: 'First chapter', fromPage: 4, toPage: 10 },
+      { id: 'custom:1', title: 'New', fromPage: 11, toPage: 12 },
+    ]
+  );
+});
+
+test('buildSectionEntries preserves prior-session removals when the session shows no rows', () => {
+  // The reported bug: delete every section, Done, then Edit + Done again
+  // resurrected everything because the second commit wrote [].
+  const entries = buildSectionEntries({
+    removedIds: ['outline:0:1', 'outline:1:4'],
+    rows: [],
+    baseSections: base,
+    isPdf: true,
+  });
+  assert.deepEqual(entries, [
+    { id: 'outline:0:1', removed: true },
+    { id: 'outline:1:4', removed: true },
+  ]);
+  // And the preserved removals still resolve to no sections.
+  assert.deepEqual(applyCustomSections(base, pdfDoc(entries)), []);
+});
+
+test('buildSectionEntries drops a removal for an id that is also a visible row', () => {
+  const entries = buildSectionEntries({
+    removedIds: ['outline:0:1'],
+    rows: [{ id: 'outline:0:1', title: 'Intro', fromPage: 1, toPage: 3, isCustom: false }],
+    baseSections: base,
+    isPdf: true,
+  });
+  assert.deepEqual(entries, []);
+});
+
+test('buildSectionEntries omits page ranges for html/docx', () => {
+  const entries = buildSectionEntries({
+    rows: [{ id: 'outline:1:4', title: 'Renamed', fromPage: 4, toPage: 10, isCustom: false }],
+    baseSections: base,
+    isPdf: false,
+  });
+  assert.deepEqual(entries, [{ id: 'outline:1:4', title: 'Renamed' }]);
 });

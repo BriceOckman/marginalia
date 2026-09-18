@@ -113,6 +113,46 @@ export function nextCustomId(existing) {
 }
 
 /**
+ * Build the customSections entries to save from an edit session. `removedIds`
+ * are derived-section ids dropped in this session *plus* removals committed
+ * by earlier sessions: entries are the whole saved slot, so committing a
+ * session that shows no rows (everything was deleted before) must not wipe
+ * prior removals — otherwise deleting every section and hitting Done twice
+ * resurrects them all. A removed id that also appears in `rows` is dropped
+ * (a visible row wins over a stale removal).
+ *
+ * Rows mirror the editor's working rows: { id, title, fromPage, toPage,
+ * isCustom }. Unchanged derived rows produce no entry; added (custom) rows
+ * always produce one.
+ */
+export function buildSectionEntries({ removedIds = [], rows = [], baseSections = [], isPdf = false }) {
+  const rowIds = new Set(rows.map((row) => row.id));
+  const baseById = new Map(baseSections.map((section) => [section.id, section]));
+  const entries = [];
+  for (const id of new Set(removedIds)) {
+    if (typeof id === 'string' && !rowIds.has(id)) entries.push({ id, removed: true });
+  }
+  for (const row of rows) {
+    const title = String(row.title).trim();
+    if (row.isCustom) {
+      entries.push(
+        isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
+      );
+      continue;
+    }
+    const original = baseById.get(row.id);
+    if (!original) continue;
+    const titleChanged = title !== original.title;
+    const pagesChanged = isPdf && (row.fromPage !== original.fromPage || row.toPage !== original.toPage);
+    if (!titleChanged && !pagesChanged) continue;
+    entries.push(
+      isPdf ? { id: row.id, title, fromPage: row.fromPage, toPage: row.toPage } : { id: row.id, title }
+    );
+  }
+  return entries;
+}
+
+/**
  * Diff saved edits against the derived sections so callers know which stored
  * section summaries are stale. Added sections have no summary to invalidate.
  * Returns { rangeChanged, removed, titleChanged } as arrays of section ids.
