@@ -57,6 +57,7 @@ import { describeRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
+import { wireReopenTab } from './ui/reopentab.js';
 import { clampPaneWidth, DEFAULT_PANE_WIDTH, MIN_PANE_WIDTH, MAX_PANE_WIDTH } from './panewidth.js';
 import {
   HIGHLIGHT_TYPES,
@@ -203,8 +204,9 @@ async function boot() {
   document.body.classList.add(`platform-${window.api.platform}`);
   app.settings = await window.api.getSettings();
   state.settings = app.settings;
-  applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
   wirePaneResize();
+  applyPaneWidth(clampPaneWidth(app.settings.paneWidth, window.innerWidth));
+  if (app.settings.paneClosed) setPaneClosed(true);
   app.autoStudy = createAutoStudy({
     onStatus: showViewerStatus,
     onChange: (scope) => {
@@ -988,6 +990,10 @@ async function renderFolders() {
  * settings only hear about it when the gesture ends.
  */
 let paneWidth = DEFAULT_PANE_WIDTH;
+/** The whole right-hand pane snapped shut; the divider stays as an edge handle. */
+let paneClosed = false;
+/** Wired in wirePaneResize; shows the reopen tab when the pane snaps shut. */
+let reopenTabApi = null;
 
 function applyPaneWidth(width) {
   paneWidth = width;
@@ -995,16 +1001,45 @@ function applyPaneWidth(width) {
   dom.paneResize?.setAttribute('aria-valuenow', String(width));
 }
 
+/**
+ * Snap the pane fully closed or reopen it. Closing parks the width at 0 and
+ * hides the pane column; reopening restores the last open width. The state
+ * persists like the width does, and applies identically whether the tabs or
+ * the notes sheet is showing — they share the one pane.
+ */
+function setPaneClosed(closed) {
+  closed = Boolean(closed);
+  if (closed === paneClosed) return;
+  paneClosed = closed;
+  dom.reader.classList.toggle('pane-closed', closed);
+  if (closed) {
+    document.documentElement.style.setProperty('--pane-width', '0px');
+    dom.paneResize?.setAttribute('aria-valuenow', '0');
+    dom.paneResize?.setAttribute('title', 'Sidebar closed — drag or click to reopen');
+    reopenTabApi?.flash();
+  } else {
+    applyPaneWidth(clampPaneWidth(paneWidth, window.innerWidth));
+    dom.paneResize?.setAttribute('title', 'Drag to resize · double-click to reset');
+  }
+  if (app.settings) app.settings.paneClosed = closed;
+  savePaneClosed(closed);
+}
+
 const savePaneWidth = debounce((width) => {
   window.api.setSettings({ paneWidth: width }).catch((err) => console.error('[settings]', err));
 }, 400);
 
+const savePaneClosed = debounce((closed) => {
+  window.api.setSettings({ paneClosed: closed }).catch((err) => console.error('[settings]', err));
+}, 400);
+
 function wirePaneResize() {
   if (!dom.paneResize) return;
-  dom.paneResize.setAttribute('aria-valuemin', String(MIN_PANE_WIDTH));
+  // Zero is a real stop now: the pane snaps fully closed.
+  dom.paneResize.setAttribute('aria-valuemin', '0');
   dom.paneResize.setAttribute('aria-valuemax', String(MAX_PANE_WIDTH));
 
-  createPaneResizer({
+  const paneResizer = createPaneResizer({
     handle: dom.paneResize,
     apply: applyPaneWidth,
     commit: (width) => {
@@ -1013,13 +1048,28 @@ function wirePaneResize() {
       savePaneWidth(width);
     },
     current: () => paneWidth,
+    isClosed: () => paneClosed,
+    setClosed: setPaneClosed,
+  });
+
+  // The reopen tab pops out when the pointer nears the right edge of a shut
+  // pane, and tucks back away otherwise. It is part of the divider handle,
+  // so grabbing it drags the pane back open like the handle itself.
+  reopenTabApi = wireReopenTab({
+    handle: dom.paneResize,
+    isClosed: () => paneClosed,
+    isDragging: () => paneResizer.isDragging(),
   });
 
   // A window that shrinks below what the stored width allows gives the
-  // document its room back, without forgetting what was asked for.
+  // document its room back, without forgetting what was asked for. A closed
+  // pane stays closed — only the remembered open width is fitted.
   window.addEventListener('resize', () => {
     const fitted = clampPaneWidth(paneWidth, window.innerWidth);
-    if (fitted !== paneWidth) applyPaneWidth(fitted);
+    if (fitted !== paneWidth) {
+      paneWidth = fitted;
+      if (!paneClosed) applyPaneWidth(fitted);
+    }
   });
 }
 
@@ -1036,6 +1086,8 @@ function toggleNotes(next = !state.notesOpen) {
     if (open) renderNoteSheet(dom.notesPane, app);
     return;
   }
+  // The sheet lives in the right-hand pane: asking for notes reopens it.
+  if (open && paneClosed) setPaneClosed(false);
   state.notesOpen = open;
   dom.reader.classList.toggle('notes-open', open);
   dom.sidebar.hidden = open;

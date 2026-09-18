@@ -14,6 +14,13 @@ export const MIN_PANE_WIDTH = 280;
 export const MAX_PANE_WIDTH = 720;
 export const DEFAULT_PANE_WIDTH = 420;
 
+/**
+ * Dragging the divider below this raw width snaps the pane fully closed —
+ * past the minimum stop, the pane jumps shut instead of stopping. Chosen well
+ * under MIN_PANE_WIDTH so the snap never steals a deliberate narrow pane.
+ */
+export const SNAP_CLOSED_THRESHOLD = 200;
+
 /** The reading column always keeps at least this share of the window. */
 const MAX_SHARE = 0.6;
 
@@ -32,7 +39,21 @@ export function clampPaneWidth(width, viewportWidth = 1280) {
   return Math.min(ceiling, Math.max(MIN_PANE_WIDTH, wanted));
 }
 
+/**
+ * The width implied by the divider being dragged to `clientX`, unclamped.
+ * The resizer needs the true value — not the clamped one — to know when the
+ * drag has crossed the snap-closed threshold.
+ */
+export function rawWidthFromDrag(clientX, viewportWidth) {
+  return Math.round(viewportWidth - clientX);
+}
+
+/** A raw width snaps the pane closed when it falls below the threshold. */
+export function shouldSnapClosed(rawWidth) {
+  return rawWidth < SNAP_CLOSED_THRESHOLD;
+}
+
 /** The width implied by the divider being dragged to `clientX`. */
 export function widthFromDrag(clientX, viewportWidth) {
-  return clampPaneWidth(viewportWidth - clientX, viewportWidth);
+  return clampPaneWidth(rawWidthFromDrag(clientX, viewportWidth), viewportWidth);
 }

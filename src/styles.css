@@ -429,6 +429,54 @@ body.platform-darwin .titlebar-inner {
   outline: none;
 }
 
+/* The pane snapped fully closed: the divider column stays behind as a thin
+   edge handle. The last column collapses to nothing and whichever pane is
+   showing — tabs or notes sheet — is hidden, not just squeezed. */
+.reader.pane-closed {
+  grid-template-columns: 1fr 5px 0px;
+}
+
+.reader.pane-closed .sidebar,
+.reader.pane-closed .notes-pane {
+  display: none;
+}
+
+/* A shut divider should read as something to grab, not a stray hairline. */
+.reader.pane-closed .pane-resize {
+  background: var(--border-strong);
+  cursor: ew-resize;
+}
+
+/* The reopen tab: a grab affordance that pops out of the shut divider when
+   the pointer nears the right edge — or briefly, right after the pane snaps
+   shut — so it is obvious how to get the sidebar back. It lives inside the
+   divider handle, so dragging or clicking it reopens like the handle itself. */
+.pane-reopen-tab {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 30vh;
+  border-radius: 8px 0 0 8px;
+  background: var(--accent);
+  color: rgb(255 255 255 / 0.9);
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: -2px 0 10px rgb(0 0 0 / 0.3);
+  transform: translateY(-50%) scaleY(0.4);
+  transform-origin: center;
+  opacity: 0;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+
+.reader.pane-closed .pane-reopen-tab.is-visible {
+  transform: translateY(-50%) scaleY(1);
+  opacity: 1;
+}
+
 /* While dragging, the cursor holds everywhere and nothing selects. */
 body.is-resizing {
   cursor: col-resize;

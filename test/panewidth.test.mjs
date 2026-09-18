@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import {
   clampPaneWidth,
   widthFromDrag,
+  rawWidthFromDrag,
+  shouldSnapClosed,
   MIN_PANE_WIDTH,
   MAX_PANE_WIDTH,
   DEFAULT_PANE_WIDTH,
+  SNAP_CLOSED_THRESHOLD,
 } from '../src/panewidth.js';
 
 test('a width within the bounds is kept as it is', () => {
@@ -48,4 +51,30 @@ test('dragging the divider sets the width from the right edge', () => {
   assert.equal(widthFromDrag(1590, 1600), MIN_PANE_WIDTH);
   assert.equal(widthFromDrag(0, 1600), 720);
   assert.equal(widthFromDrag(-50, 1600), 720);
+});
+
+test('the raw drag width is unclamped so the snap decision sees the truth', () => {
+  assert.equal(rawWidthFromDrag(1200, 1600), 400);
+  // Below the minimum stop the raw value is NOT lifted to the minimum —
+  // that is what tells the resizer the drag crossed the snap threshold.
+  assert.equal(rawWidthFromDrag(1500, 1600), 100);
+  assert.equal(rawWidthFromDrag(1590, 1600), 10);
+  assert.equal(rawWidthFromDrag(0, 1600), 1600);
+});
+
+test('widthFromDrag keeps its clamped semantics', () => {
+  // The clamped helper still stops at the bounds; the snap lives in the
+  // resizer, which consults the raw value first.
+  assert.equal(widthFromDrag(1500, 1600), MIN_PANE_WIDTH);
+  assert.equal(widthFromDrag(1200, 1600), 400);
+});
+
+test('only a drag well below the minimum stop snaps the pane closed', () => {
+  assert.equal(shouldSnapClosed(SNAP_CLOSED_THRESHOLD - 1), true);
+  assert.equal(shouldSnapClosed(0), true);
+  assert.equal(shouldSnapClosed(SNAP_CLOSED_THRESHOLD), false);
+  // The snap threshold sits safely under the minimum so a deliberately
+  // narrow pane never jumps shut.
+  assert.ok(SNAP_CLOSED_THRESHOLD < MIN_PANE_WIDTH);
+  assert.equal(shouldSnapClosed(MIN_PANE_WIDTH), false);
 });
