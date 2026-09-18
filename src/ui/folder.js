@@ -53,6 +53,7 @@ export function renderFolder(host, app) {
         text: `${totals.readings} reading${totals.readings === 1 ? '' : 's'} · ${totals.annotations} highlights · ${totals.flashcards} cards`,
       }),
       el('div', { style: 'flex:1' }),
+      el('button', { class: 'btn', text: '+ Add file', onclick: () => app.addFilesToFolder() }),
       el('button', { class: 'btn', text: 'Add readings', onclick: () => app.editFolderReadings() }),
       el('button', { class: 'btn btn-ghost', text: 'Rename', onclick: () => app.renameFolder() })
     )
