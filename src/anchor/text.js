@@ -145,9 +145,102 @@ function escapeRegExp(value) {
 }
 
 /**
+ * Fold typographic confusables to a canonical form so a model's quote still
+ * matches the document's typography: curly quotes → straight, en/em dashes
+ * → hyphen, ellipsis → ..., ligatures → their letters, invisible joiners
+ * removed. Returns { folded, map } where map[i] is the original offset of
+ * folded[i]; expansions (… → ...) map every emitted char to the same
+ * original offset, so hits map back onto the original text exactly. Offsets
+ * are UTF-16 code units, matching RegExp match indices.
+ */
+const FOLD_REPLACEMENTS = new Map([
+  ['\u2018', "'"],
+  ['\u2019', "'"],
+  ['\u201a', "'"],
+  ['\u201b', "'"],
+  ['\u201c', '"'],
+  ['\u201d', '"'],
+  ['\u201e', '"'],
+  ['\u201f', '"'],
+  ['\u00ab', '"'],
+  ['\u00bb', '"'],
+  ['\u2010', '-'],
+  ['\u2011', '-'],
+  ['\u2012', '-'],
+  ['\u2013', '-'],
+  ['\u2014', '-'],
+  ['\u2015', '-'],
+  ['\u2026', '...'],
+  ['\u00a0', ' '],
+  ['\u2007', ' '],
+  ['\u202f', ' '],
+  ['\u200b', ''],
+  ['\ufeff', ''],
+  ['\u00ad', ''],
+  ['\ufb00', 'ff'],
+  ['\ufb01', 'fi'],
+  ['\ufb02', 'fl'],
+  ['\ufb03', 'ffi'],
+  ['\ufb04', 'ffl'],
+  ['\ufb05', 'st'],
+  ['\ufb06', 'st'],
+]);
+
+export function foldConfusables(text) {
+  const source = String(text ?? '');
+  let folded = '';
+  const map = [];
+  const isWordChar = (ch) => /[\p{L}\p{N}]/u.test(ch);
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    // A hyphen joining a word broken across a line break ("trans-\nportation")
+    // is dropped along with the break itself, so the model's "transportation"
+    // still matches. Only when the hyphen sits between word characters — a
+    // spaced dash ("well - known") is left alone.
+    if (
+      (ch === '-' || ch === '\u2010' || ch === '\u2011' || ch === '\u00ad') &&
+      i > 0 &&
+      isWordChar(source[i - 1])
+    ) {
+      let j = i + 1;
+      while (j < source.length && /\s/.test(source[j])) j += 1;
+      if (j > i + 1 && j < source.length && isWordChar(source[j])) {
+        i = j;
+        continue;
+      }
+    }
+    const replacement = FOLD_REPLACEMENTS.get(ch);
+    if (replacement === undefined) {
+      folded += ch;
+      map.push(i);
+    } else {
+      folded += replacement;
+      for (let k = 0; k < replacement.length; k += 1) map.push(i);
+    }
+    i += 1;
+  }
+  return { folded, map };
+}
+
+/**
+ * Blank out the "[page N]" markers getFullText() interleaves, replacing each
+ * with spaces of equal length. A quote spanning a page break has no marker
+ * in it, so searching the raw text can never match across the break; with
+ * the markers blanked the phrase matches, and because the replacement is
+ * length-preserving the hit offsets still line up with the original text for
+ * page-number lookup.
+ */
+export function blankPageMarkers(fullText) {
+  return String(fullText ?? '').replace(/\[page \d+\]/g, (marker) => ' '.repeat(marker.length));
+}
+
+/**
  * Locate a phrase the model claims is verbatim. Tries, in order: exact;
  * case-insensitive at a word boundary; whitespace-tolerant; and finally a
  * long-enough leading fragment (models sometimes trim a closing clause).
+ * Both sides are folded through confusable normalization first, so curly
+ * quotes, dashes, ellipses, and ligatures can't defeat a match.
  * Returns {start,end} in `text`, or null.
  */
 /**
@@ -155,12 +248,30 @@ function escapeRegExp(value) {
  * boundaries when the phrase starts/ends on a word character, so "load" never
  * matches inside "Workload".
  */
+/**
+ * One whitespace-separated token of the needle as a regex. An ellipsis
+ * ("..." or "…") is the model's "some text omitted here": it becomes a
+ * non-greedy wildcard so the match — and the highlight — covers the whole
+ * passage instead of stopping at the elision.
+ */
+function phraseWordPattern(word) {
+  return word
+    .split(/(\.{3,}|\u2026)/)
+    .map((part) => {
+      if (/^(\.{3,}|\u2026)$/.test(part)) return '[\\s\\S]*?';
+      // A hyphen inside a word is optional: the document may hyphenate the
+      // word across a line break ("trans-portation") or not ("transportation").
+      return escapeRegExp(part).replace(/-(?=[\p{L}\p{N}])/gu, '-?');
+    })
+    .join('');
+}
+
 function phrasePattern(needle) {
   const boundary = /^[\p{L}\p{N}]/u.test(needle) ? '(?<![\\p{L}\\p{N}])' : '';
   const tail = /[\p{L}\p{N}]$/u.test(needle) ? '(?![\\p{L}\\p{N}])' : '';
   const flexible = needle
     .split(/\s+/)
-    .map(escapeRegExp)
+    .map(phraseWordPattern)
     .join('[\\s\\u00a0]+');
   return `${boundary}${flexible}${tail}`;
 }
@@ -169,22 +280,46 @@ export function findPhrase(text, phrase) {
   const needle = String(phrase ?? '').trim();
   if (!needle) return null;
 
-  for (const flags of ['u', 'iu']) {
-    try {
-      const match = new RegExp(phrasePattern(needle), flags).exec(text);
-      if (match) return { start: match.index, end: match.index + match[0].length };
-    } catch {
-      /* an unusual needle broke the regex; fall through */
-    }
-  }
+  // Fold once: the haystack keeps an offset map so hits translate back to
+  // the original text; the needle only needs its folded form.
+  const hay = foldConfusables(text);
+  const foldedNeedle = foldConfusables(needle).folded;
+  // A needle of nothing but ellipses/whitespace has no anchor text.
+  if (!foldedNeedle.replace(/(\.{3,}|\s)+/g, '')) return null;
 
+  const tryPattern = (fragment) => {
+    for (const flags of ['u', 'iu']) {
+      try {
+        const match = new RegExp(phrasePattern(fragment), flags).exec(hay.folded);
+        if (match) {
+          const start = hay.map[match.index];
+          const last = match.index + match[0].length - 1;
+          const end = (hay.map[last] ?? hay.map[match.index]) + 1;
+          return { start, end };
+        }
+      } catch {
+        /* an unusual fragment broke the regex; fall through */
+      }
+    }
+    return null;
+  };
+
+  // The full phrase first: exact, then case-insensitive.
+  const full = tryPattern(foldedNeedle);
+  if (full) return full;
+
+  // A model quote sometimes trims a closing clause, so fall back to
+  // progressively shorter leading fragments, longest first. Iterative, not
+  // recursive: every fragment length is scanned exactly once, so even a very
+  // long quote stays linear in its word count. (The old recursion re-ran the
+  // whole fallback for every shorter prefix of every prefix — quadratic —
+  // which froze the app when a long quote didn't match.)
   if (needle.length > 40) {
-    const words = needle.split(/\s+/);
-    while (words.length > 4) {
-      words.pop();
-      const fragment = words.join(' ');
+    const words = foldedNeedle.split(/\s+/);
+    for (let count = words.length - 1; count >= 4; count -= 1) {
+      const fragment = words.slice(0, count).join(' ');
       if (fragment.length < 24) break;
-      const hit = findPhrase(text, fragment);
+      const hit = tryPattern(fragment);
       if (hit) return hit;
     }
   }

@@ -56,16 +56,42 @@ export function relativeTime(iso) {
 
 /**
  * Minimal, safe Markdown rendering for model output: headings, bullets,
- * bold/italic, inline code. Input is escaped before any markup is added, so
- * model output can never inject HTML.
+ * bold/italic, inline code, blockquotes, and source citations. Input is
+ * escaped before any markup is added, so model output can never inject HTML.
+ *
+ * Citation syntax (emitted by Ask per the prompt's citation rules):
+ *   [p. 12]           → link with data-page="12" (PDFs; context has [page N])
+ *   [§ "Section Name"] → link with data-section="Section Name" (HTML/DOCX)
+ * A `>` line becomes <blockquote class="quote">; clicking it jumps to the
+ * quoted passage in the document (handled by the Ask tab).
  */
 export function renderMarkdown(source) {
   const lines = escapeHtml(source ?? '').split(/\r?\n/);
   const out = [];
   let inList = false;
 
-  const inline = (text) =>
+  /** Turn citation markers into links; runs on already-escaped text. */
+  const unescapeEntities = (text) =>
     text
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&');
+  const linkifyCitations = (text) =>
+    text
+      .replace(
+        /\[p\.\s*(\d+)\]/g,
+        '<a class="cite" data-page="$1" title="Go to page $1">[p. $1]</a>'
+      )
+      .replace(/\[§\s*&quot;(.*?)&quot;\]/g, (match, title) => {
+        // `title` is entity-escaped; the attribute decodes it back on read,
+        // while the visible label round-trips through unescape + escape.
+        const label = `[§ "${unescapeEntities(title)}"]`;
+        return `<a class="cite" data-section="${title}" title="Go to section">${escapeHtml(label)}</a>`;
+      });
+
+  const inline = (text) =>
+    linkifyCitations(text)
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>');
@@ -81,6 +107,19 @@ export function renderMarkdown(source) {
     const trimmed = line.trim();
     if (!trimmed) {
       closeList();
+      continue;
+    }
+    // Blockquote: the raw ">" arrived escaped as "&gt;".
+    const quote = trimmed.match(/^&gt;\s?(.*)$/);
+    if (quote) {
+      if (!quote[1].trim()) {
+        closeList();
+        continue;
+      }
+      closeList();
+      out.push(
+        `<blockquote class="quote" title="Jump to this passage in the document">${inline(quote[1])}</blockquote>`
+      );
       continue;
     }
     const heading = trimmed.match(/^(#{1,4})\s+(.*)$/);

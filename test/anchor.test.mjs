@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findQuote, normalizeWhitespace, CONTEXT_LENGTH } from '../src/anchor/text.js';
+import { findPhrase, findQuote, normalizeWhitespace, blankPageMarkers, foldConfusables, CONTEXT_LENGTH } from '../src/anchor/text.js';
 
 const PASSAGE =
   'The mind is not a vessel to be filled but a fire to be kindled. ' +
@@ -65,4 +65,135 @@ test('deleted text resolves to nothing rather than to the wrong place', () => {
 test('a missing or empty selector is rejected', () => {
   assert.equal(findQuote(PASSAGE, null), null);
   assert.equal(findQuote(PASSAGE, { exact: '' }), null);
+});
+
+/* ------------------------------------------------------------------ */
+/* findPhrase                                                           */
+/* ------------------------------------------------------------------ */
+
+test('findPhrase matches a verbatim phrase with flexible whitespace', () => {
+  const hit = findPhrase('Reading   without\nreflection', 'Reading without reflection');
+  assert.ok(hit);
+  assert.equal('Reading   without\nreflection'.slice(hit.start, hit.end), 'Reading   without\nreflection');
+});
+
+test('findPhrase pins matches to word boundaries', () => {
+  assert.equal(findPhrase('the Workload is heavy', 'load'), null);
+  assert.ok(findPhrase('the load is heavy', 'LOAD'));
+});
+
+test('findPhrase resolves a quote whose trailing clause was trimmed', () => {
+  const passage = 'The mitochondria is the powerhouse of the cell, generating adenosine triphosphate';
+  const text = `Intro. ${passage} through oxidative phosphorylation. Outro.`;
+  const quote = `${passage} and then the model invented this trailing clause which appears nowhere`;
+  const hit = findPhrase(text, quote);
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), passage);
+});
+
+test('findPhrase returns null quickly for a long quote absent from a long document', () => {
+  const para =
+    'The mitochondria is the powerhouse of the cell, generating adenosine ' +
+    'triphosphate through oxidative phosphorylation in the inner membrane. ';
+  const text = para.repeat(4000); // ~550KB, a long-document worst case
+  const quote = (
+    'Photosynthesis converts light energy into chemical energy within the ' +
+    'chloroplasts of plant cells using chlorophyll pigments. '
+  ).repeat(8).trim();
+  assert.ok(quote.split(/\s+/).length > 100);
+  const started = Date.now();
+  const hit = findPhrase(text, quote);
+  const elapsed = Date.now() - started;
+  assert.equal(hit, null);
+  assert.ok(elapsed < 3000, `took ${elapsed}ms — must not freeze the app`);
+});
+
+test('findPhrase rejects an empty phrase', () => {
+  assert.equal(findPhrase('some text', '   '), null);
+  assert.equal(findPhrase('some text', null), null);
+});
+
+test('findPhrase folds curly quotes and dashes', () => {
+  const text = 'She said \u201chello\u201d \u2014 and left the room quietly.';
+  const quote = 'She said "hello" - and left the room quietly.';
+  const hit = findPhrase(text, quote);
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase folds ligatures', () => {
+  const text = 'The \ufb01rst chapter covers the \ufb02ow of funds.';
+  const hit = findPhrase(text, 'The first chapter covers the flow of funds.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase folds an ellipsis and maps offsets back to the original', () => {
+  const text = 'To be\u2026 or not to be, that is the question.';
+  const hit = findPhrase(text, 'To be... or not to be, that is the question.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('blankPageMarkers is length-preserving and removes markers', () => {
+  const full = 'tail of page.\n\n[page 13]\nHead of the next page.';
+  const blanked = blankPageMarkers(full);
+  assert.equal(blanked.length, full.length);
+  assert.ok(!/\[page \d+\]/.test(blanked));
+  const hit = findPhrase(blanked, 'tail of page. Head of the next page.');
+  assert.ok(hit);
+  // The hit offset still lines up with the original for page lookup.
+  assert.ok(hit.start < full.indexOf('[page 13]'));
+  const marker = /\[page (\d+)\]/g;
+  let match;
+  let page = null;
+  while ((match = marker.exec(full)) !== null && match.index < hit.start) page = Number(match[1]);
+  assert.equal(page, null); // hit starts before the marker: page 12's tail
+});
+
+test('findPhrase matches a quote spanning a page boundary once markers are blanked', () => {
+  const full = 'Introduction.\n\n[page 7]\nThe next chapter opens with a bold claim about the world.';
+  const quote = 'Introduction. The next chapter opens with a bold claim about the world.';
+  assert.equal(findPhrase(full, quote), null); // raw: the marker is in the way
+  const hit = findPhrase(blankPageMarkers(full), quote);
+  assert.ok(hit);
+});
+
+test('findPhrase treats an ellipsis as elided text and matches the whole span', () => {
+  const text = 'The first claim is well supported by decades of careful empirical research.';
+  const hit = findPhrase(text, 'The first claim is ... careful empirical research.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase handles a unicode ellipsis in the quote', () => {
+  const text = 'Alpha beta gamma delta epsilon zeta eta theta.';
+  const hit = findPhrase(text, 'Alpha beta … zeta eta theta.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase rejects a needle of only ellipses', () => {
+  assert.equal(findPhrase('some text here', '...'), null);
+  assert.equal(findPhrase('some text here', '… …'), null);
+});
+
+test('findPhrase matches across a hyphenated line break', () => {
+  const text = 'This also includes consumer services for trans-\nportation and more.';
+  const hit = findPhrase(text, 'This also includes consumer services for transportation and more.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase matches when the quote kept the hyphen', () => {
+  const text = 'This also includes consumer services for trans-\nportation and more.';
+  const hit = findPhrase(text, 'This also includes consumer services for trans-portation and more.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase does not merge a spaced dash', () => {
+  const { folded } = foldConfusables('well - known');
+  assert.equal(folded, 'well - known');
+  assert.ok(findPhrase('pages 3 - 5 are out', 'pages 3 - 5 are out'));
 });

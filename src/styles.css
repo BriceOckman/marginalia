@@ -85,11 +85,12 @@ body {
   -webkit-user-select: none;
   user-select: none;
 }
-/* ...but the reading itself, editable fields and card text stay selectable. */
+/* ...but the reading itself, editable fields, card text, and AI answers stay selectable. */
 #app :is(input, textarea, select, [contenteditable="true"]),
 #app #viewer-scroll,
 #app .sheet-doc,
-#app .card-text {
+#app .card-text,
+#app .msg.assistant {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1674,26 +1675,6 @@ button.tag {
   filter: brightness(0.97);
 }
 
-/* Brief flash at the passage a quote jumps to. */
-.quote-flash {
-  position: absolute;
-  background: var(--hl-yellow);
-  border: 1px solid var(--hl-yellow-solid, #d9a821);
-  border-radius: 3px;
-  opacity: 0.9;
-  pointer-events: none;
-  animation: quote-flash-fade 1.4s ease-out forwards;
-}
-
-@keyframes quote-flash-fade {
-  from {
-    opacity: 0.9;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
 /* Read-only sheet previews in the folder Notes tab. */
 .sheet-preview-card {
   border: 1px solid var(--border);
@@ -1944,6 +1925,60 @@ button.tag {
   border: 1px solid var(--border);
 }
 
+/* Source citations in AI answers: [p. N] / [§ "Section"]. */
+.msg.assistant a.cite {
+  color: var(--accent);
+  font-size: 0.92em;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.msg.assistant a.cite:hover {
+  text-decoration: underline;
+}
+
+/* Quoted passages in AI answers: click to jump to the source text. */
+.msg.assistant blockquote.quote {
+  margin: 8px 0;
+  padding: 7px 10px;
+  border-left: 3px solid var(--border-strong);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--surface);
+  color: var(--text-dim);
+  font-family: var(--font-read);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.msg.assistant blockquote.quote:hover {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Transient marker drawn over the passage a quote click landed on: a
+   translucent yellow wash like the highlight tool, fading out. */
+.quote-flash {
+  position: absolute;
+  border-radius: 3px;
+  background: var(--hl-yellow);
+  outline: 2px solid var(--hl-yellow-solid, #ffd633);
+  pointer-events: none;
+  animation: quote-flash-fade 2.2s ease forwards;
+}
+
+@keyframes quote-flash-fade {
+  0% { opacity: 1; }
+  65% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .quote-flash {
+    mix-blend-mode: screen;
+  }
+}
+
 .msg-quote {
   font-family: var(--font-read);
   font-size: 12.5px;
@@ -1996,7 +2031,8 @@ select:focus {
 
 /* ---------------- selection toolbar ---------------- */
 
-.selection-toolbar {
+.selection-toolbar,
+.ask-toolbar {
   position: fixed;
   z-index: 60;
   display: flex;

@@ -54,7 +54,7 @@ import {
   describeCoverage,
   SINGLE_SHOT_MAX_CHARS,
 } from './chunks.js';
-import { describeRange } from './anchor/text.js';
+import { describeRange, findPhrase, blankPageMarkers, offsetsToRange, rectsForRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
@@ -105,6 +105,7 @@ const dom = {
   recents: document.getElementById('recents'),
   recentsList: document.getElementById('recents-list'),
   toolbar: document.getElementById('selection-toolbar'),
+  askToolbar: document.getElementById('ask-toolbar'),
   swatches: document.getElementById('swatches'),
   zoomControls: document.getElementById('zoom-controls'),
   zoomLevel: document.getElementById('zoom-level'),
@@ -135,6 +136,7 @@ const app = {
   baseSections: [],
   activeConversationKey: null,
   pendingSelection: null,
+  pendingAskSelection: null,
   pending: { overview: false, overviewProgress: null, sections: new Set(), chat: false },
   render,
   focusAnnotation,
@@ -153,6 +155,9 @@ const app = {
   generateOverview,
   generateSection,
   goToSection,
+  jumpToPage,
+  jumpToSectionTitle,
+  jumpToQuote,
   saveSectionEdits,
   exportAnki,
   refreshHighlights,
@@ -235,6 +240,7 @@ async function boot() {
   await renderFolders();
   wireChrome();
   wireSelection();
+  wireAskSelection();
   wireDragAndDrop();
   wireShortcuts();
   subscribe(onStoreChange);
@@ -2703,6 +2709,118 @@ dom.toolbar?.addEventListener('click', async (event) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* ask selection: notecards from AI output                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * AI answers are selectable (see the .msg.assistant exemption in styles.css);
+ * a selection inside one raises a small toolbar offering "Create notecard".
+ * Mirrors the reader's captureSelection guards: collapsed selections, chrome,
+ * and anything outside an assistant bubble dismiss it.
+ */
+function wireAskSelection() {
+  document.addEventListener('mouseup', () => setTimeout(captureAskSelection, 0));
+  document.addEventListener('mousedown', (event) => {
+    if (!dom.askToolbar.contains(event.target)) hideAskToolbar();
+  });
+  dom.panels.ask.addEventListener('scroll', hideAskToolbar, { passive: true });
+}
+
+function captureAskSelection() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+    hideAskToolbar();
+    return;
+  }
+
+  const range = selection.getRangeAt(0);
+  const anchor = range.commonAncestorContainer;
+  const bubble =
+    anchor instanceof Element
+      ? anchor.closest('.msg.assistant')
+      : anchor.parentElement?.closest('.msg.assistant');
+  const text = selection.toString().trim();
+  if (!bubble || !text) {
+    hideAskToolbar();
+    return;
+  }
+
+  app.pendingAskSelection = { text, context: bubble.textContent.trim() };
+  showAskToolbar(range);
+}
+
+function showAskToolbar(range) {
+  const rect = range.getBoundingClientRect();
+  dom.askToolbar.hidden = false;
+  const width = dom.askToolbar.offsetWidth;
+  const left = Math.min(
+    Math.max(8, rect.left + rect.width / 2 - width / 2),
+    window.innerWidth - width - 8
+  );
+  const top = rect.top - dom.askToolbar.offsetHeight - 8;
+  dom.askToolbar.style.left = `${left}px`;
+  dom.askToolbar.style.top = `${top < 8 ? rect.bottom + 8 : top}px`;
+}
+
+function hideAskToolbar() {
+  dom.askToolbar.hidden = true;
+  app.pendingAskSelection = null;
+}
+
+dom.askToolbar?.addEventListener('click', async (event) => {
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  if (action !== 'card') return;
+  const pending = app.pendingAskSelection;
+  hideAskToolbar();
+  window.getSelection()?.removeAllRanges();
+  if (pending) await createCardFromAskSelection(pending.text, pending.context);
+});
+
+/**
+ * Make a notecard from text selected in an Ask answer. The selection is the
+ * front; the back is drafted by the model from the answer it came from — the
+ * same define flow createCardFromAnnotation uses for reading highlights.
+ */
+async function createCardFromAskSelection(text, context) {
+  if (!state.sidecar) return;
+  const front = String(text ?? '').trim();
+  if (!front) return;
+
+  const existing = createDuplicateIndex(
+    (state.sidecar?.flashcards ?? []).map((card) => ({
+      ...card,
+      kind: card.tags?.includes('vocab') ? 'term' : 'card',
+    }))
+  ).find({ front, back: '' }, { kinds: ['term', 'card'] });
+  if (existing?.reason === 'same-term') {
+    focusCard(existing.card.id);
+    toast(`You already have a card for “${truncate(existing.card.front, 40)}”.`);
+    return;
+  }
+
+  const card = addFlashcard({ front, back: '', annotationId: null, source: 'Ask answer', tags: [] });
+
+  state.tab = 'cards';
+  render();
+  toast('Card created — drafting the back…');
+
+  if (app.settings.hasApiKey) {
+    try {
+      const result = await window.api.ai.define({
+        term: front,
+        context: truncate(context, 8000),
+        docTitle: state.doc.name,
+      });
+      // applyDraftedBack persists and re-emits; a back the user typed while
+      // the draft was in flight wins instead.
+      if (result?.text && !applyDraftedBack(card.id, result.text)) render();
+    } catch (err) {
+      toast(err.message, 'error', 7000);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* actions                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -3008,15 +3126,14 @@ async function ask(question, conversation) {
   render();
 
   try {
-    const passage = target.passage
-      ? await passageContext(target)
-      : truncate(await app.viewer.getFullText(), app.settings.maxContextChars);
+    const passage = target.passage ? await passageContext(target) : await askDocumentContext();
 
     const result = await window.api.ai.explain({
       docTitle: state.doc.name,
       passage,
       question,
       history: target.messages,
+      sourceLabel: askSourceLabel(target),
     });
 
     upsertConversation(target.key, {
@@ -3038,6 +3155,42 @@ async function passageContext(conversation) {
   } catch {
     return conversation.passage;
   }
+}
+
+/**
+ * Whole-document context for Ask. PDFs already carry [page N] markers from
+ * getFullText(); HTML/DOCX get [§ "Section Title"] markers instead so the
+ * model can cite sections the same way it cites pages.
+ */
+async function askDocumentContext() {
+  const max = app.settings.maxContextChars;
+  if (app.viewer?.type !== 'pdf' && (app.sections ?? []).length > 0) {
+    const chunks = [];
+    for (const section of app.sections) {
+      // eslint-disable-next-line no-await-in-loop
+      chunks.push(`[§ "${section.title}"]\n${await app.viewer.getSectionText(section)}`);
+    }
+    return truncate(chunks.join('\n\n'), max);
+  }
+  return truncate(await app.viewer.getFullText(), max);
+}
+
+/**
+ * Where a passage-scoped question's passage comes from, for the model's
+ * citations: "p. 4" for PDFs, '§ "Methods"' for HTML/DOCX.
+ */
+function askSourceLabel(conversation) {
+  const annotation = conversation?.annotationId ? getAnnotation(conversation.annotationId) : null;
+  if (!annotation) return null;
+  if (app.viewer?.type === 'pdf') {
+    const page = String(annotation.scope ?? '').split(':')[1];
+    return page ? `p. ${page}` : null;
+  }
+  const start = annotation.selector?.start ?? 0;
+  const section = (app.sections ?? []).find(
+    (item) => start >= (item.start ?? 0) && start < (item.end ?? Number.POSITIVE_INFINITY)
+  );
+  return section ? `§ "${section.title}"` : null;
 }
 
 /* ---------------- summaries ---------------- */
@@ -3190,6 +3343,120 @@ async function goToSection(section) {
   if (section.el?.scrollIntoView) {
     section.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
+}
+
+/* ---------------- ask citations ---------------- */
+
+/** A [p. N] citation in an Ask answer was clicked: bring that page into view. */
+async function jumpToPage(page) {
+  if (!app.viewer) return;
+  if (app.viewer.type !== 'pdf') {
+    toast('Page references only apply to PDF documents.');
+    return;
+  }
+  const n = Math.min(Math.max(1, Math.trunc(page) || 1), app.viewer.pageCount);
+  await app.viewer.scrollToScope(`page:${n}`);
+}
+
+/** A [§ "Title"] citation in an Ask answer was clicked: go to that section. */
+async function jumpToSectionTitle(title) {
+  const wanted = String(title ?? '').trim().toLowerCase();
+  const section = (app.sections ?? []).find(
+    (item) => String(item.title ?? '').trim().toLowerCase() === wanted
+  );
+  if (!section) {
+    toast(`Couldn't find a section called “${title}”.`);
+    return;
+  }
+  await goToSection(section);
+}
+
+/**
+ * A quoted block in an Ask answer was clicked: find that text in the document
+ * and scroll it into view, flashing where it is. Matching reuses the anchor
+ * toolkit's phrase search (exact → case-insensitive → whitespace-tolerant →
+ * leading-fragment fallback), so near-verbatim model quotes still resolve.
+ */
+async function jumpToQuote(quote) {
+  const text = String(quote ?? '').trim();
+  if (!text || !app.viewer) return;
+  try {
+    if (app.viewer.type === 'pdf') {
+      const page = await pageContainingQuote(text);
+      if (page == null) {
+        toast("Couldn't find that quote in the document.");
+        return;
+      }
+      await app.viewer.scrollToScope(`page:${page}`);
+      if (!flashQuoteInScope(`page:${page}`, text)) {
+        toast('Found the page, but the exact passage no longer matches the text.');
+      }
+      return;
+    }
+    if (!flashQuoteInScope('body', text)) {
+      toast("Couldn't find that quote in the document.");
+    }
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't find that quote in the document.");
+  }
+}
+
+/**
+ * Which PDF page holds the quote: the full text carries [page N] markers, so
+ * one search locates the phrase and the last marker before it names the page.
+ */
+async function pageContainingQuote(text) {
+  const full = await app.viewer.getFullText();
+  // The model's context carries [page N] markers, so its quote may span one;
+  // blank them (length-preserving) for the search, then read the page number
+  // off the original offsets.
+  const hit = findPhrase(blankPageMarkers(full), text);
+  if (!hit) return null;
+  let page = null;
+  const marker = /\[page (\d+)\]/g;
+  let match;
+  while ((match = marker.exec(full)) !== null && match.index < hit.start) {
+    page = Number(match[1]);
+  }
+  return page;
+}
+
+/**
+ * Locate the quote in the scope's live text index, center it in the reader,
+ * and flash its position for a couple of seconds. Returns false when the
+ * text can't be resolved against the rendered DOM.
+ */
+function flashQuoteInScope(scope, text) {
+  const parts = app.viewer.scopeParts(scope);
+  const index = app.viewer.scopeIndex(scope);
+  if (!parts || !index) return false;
+  const hit = findPhrase(index.text, text);
+  if (!hit) return false;
+  const range = offsetsToRange(index, hit.start, hit.end);
+  if (!range) return false;
+
+  const rect = range.getBoundingClientRect();
+  const scrollRect = dom.scroll.getBoundingClientRect();
+  dom.scroll.scrollBy({
+    top: rect.top - scrollRect.top - scrollRect.height / 2 + rect.height / 2,
+    behavior: 'smooth',
+  });
+
+  const nodes = [];
+  for (const box of rectsForRange(range, parts.origin)) {
+    const node = el('div', { class: 'quote-flash' });
+    node.style.left = `${box.left}px`;
+    node.style.top = `${box.top}px`;
+    node.style.width = `${box.width}px`;
+    node.style.height = `${box.height}px`;
+    parts.layer.append(node);
+    nodes.push(node);
+  }
+  setTimeout(() => {
+    for (const node of nodes) node.remove();
+  }, 2200);
+  return true;
 }
 
 /**
