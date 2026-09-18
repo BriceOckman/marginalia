@@ -177,3 +177,23 @@ test('findPhrase rejects a needle of only ellipses', () => {
   assert.equal(findPhrase('some text here', '...'), null);
   assert.equal(findPhrase('some text here', '… …'), null);
 });
+
+test('findPhrase matches across a hyphenated line break', () => {
+  const text = 'This also includes consumer services for trans-\nportation and more.';
+  const hit = findPhrase(text, 'This also includes consumer services for transportation and more.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase matches when the quote kept the hyphen', () => {
+  const text = 'This also includes consumer services for trans-\nportation and more.';
+  const hit = findPhrase(text, 'This also includes consumer services for trans-portation and more.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase does not merge a spaced dash', () => {
+  const { folded } = foldConfusables('well - known');
+  assert.equal(folded, 'well - known');
+  assert.ok(findPhrase('pages 3 - 5 are out', 'pages 3 - 5 are out'));
+});

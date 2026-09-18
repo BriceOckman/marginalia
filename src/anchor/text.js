@@ -190,15 +190,35 @@ export function foldConfusables(text) {
   const source = String(text ?? '');
   let folded = '';
   const map = [];
-  for (let i = 0; i < source.length; i += 1) {
-    const replacement = FOLD_REPLACEMENTS.get(source[i]);
+  const isWordChar = (ch) => /[\p{L}\p{N}]/u.test(ch);
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    // A hyphen joining a word broken across a line break ("trans-\nportation")
+    // is dropped along with the break itself, so the model's "transportation"
+    // still matches. Only when the hyphen sits between word characters — a
+    // spaced dash ("well - known") is left alone.
+    if (
+      (ch === '-' || ch === '\u2010' || ch === '\u2011' || ch === '\u00ad') &&
+      i > 0 &&
+      isWordChar(source[i - 1])
+    ) {
+      let j = i + 1;
+      while (j < source.length && /\s/.test(source[j])) j += 1;
+      if (j > i + 1 && j < source.length && isWordChar(source[j])) {
+        i = j;
+        continue;
+      }
+    }
+    const replacement = FOLD_REPLACEMENTS.get(ch);
     if (replacement === undefined) {
-      folded += source[i];
+      folded += ch;
       map.push(i);
     } else {
       folded += replacement;
       for (let k = 0; k < replacement.length; k += 1) map.push(i);
     }
+    i += 1;
   }
   return { folded, map };
 }
@@ -237,9 +257,12 @@ export function blankPageMarkers(fullText) {
 function phraseWordPattern(word) {
   return word
     .split(/(\.{3,}|\u2026)/)
-    .map((part) =>
-      /^(\.{3,}|\u2026)$/.test(part) ? '[\\s\\S]*?' : escapeRegExp(part)
-    )
+    .map((part) => {
+      if (/^(\.{3,}|\u2026)$/.test(part)) return '[\\s\\S]*?';
+      // A hyphen inside a word is optional: the document may hyphenate the
+      // word across a line break ("trans-portation") or not ("transportation").
+      return escapeRegExp(part).replace(/-(?=[\p{L}\p{N}])/gu, '-?');
+    })
     .join('');
 }
 
