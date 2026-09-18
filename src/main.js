@@ -53,7 +53,7 @@ import {
   describeCoverage,
   SINGLE_SHOT_MAX_CHARS,
 } from './chunks.js';
-import { describeRange, findPhrase, offsetsToRange, rectsForRange } from './anchor/text.js';
+import { describeRange, findPhrase, blankPageMarkers, offsetsToRange, rectsForRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
@@ -3243,7 +3243,10 @@ async function jumpToQuote(quote) {
  */
 async function pageContainingQuote(text) {
   const full = await app.viewer.getFullText();
-  const hit = findPhrase(full, text);
+  // The model's context carries [page N] markers, so its quote may span one;
+  // blank them (length-preserving) for the search, then read the page number
+  // off the original offsets.
+  const hit = findPhrase(blankPageMarkers(full), text);
   if (!hit) return null;
   let page = null;
   const marker = /\[page (\d+)\]/g;

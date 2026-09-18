@@ -145,9 +145,82 @@ function escapeRegExp(value) {
 }
 
 /**
+ * Fold typographic confusables to a canonical form so a model's quote still
+ * matches the document's typography: curly quotes → straight, en/em dashes
+ * → hyphen, ellipsis → ..., ligatures → their letters, invisible joiners
+ * removed. Returns { folded, map } where map[i] is the original offset of
+ * folded[i]; expansions (… → ...) map every emitted char to the same
+ * original offset, so hits map back onto the original text exactly. Offsets
+ * are UTF-16 code units, matching RegExp match indices.
+ */
+const FOLD_REPLACEMENTS = new Map([
+  ['\u2018', "'"],
+  ['\u2019', "'"],
+  ['\u201a', "'"],
+  ['\u201b', "'"],
+  ['\u201c', '"'],
+  ['\u201d', '"'],
+  ['\u201e', '"'],
+  ['\u201f', '"'],
+  ['\u00ab', '"'],
+  ['\u00bb', '"'],
+  ['\u2010', '-'],
+  ['\u2011', '-'],
+  ['\u2012', '-'],
+  ['\u2013', '-'],
+  ['\u2014', '-'],
+  ['\u2015', '-'],
+  ['\u2026', '...'],
+  ['\u00a0', ' '],
+  ['\u2007', ' '],
+  ['\u202f', ' '],
+  ['\u200b', ''],
+  ['\ufeff', ''],
+  ['\u00ad', ''],
+  ['\ufb00', 'ff'],
+  ['\ufb01', 'fi'],
+  ['\ufb02', 'fl'],
+  ['\ufb03', 'ffi'],
+  ['\ufb04', 'ffl'],
+  ['\ufb05', 'st'],
+  ['\ufb06', 'st'],
+]);
+
+export function foldConfusables(text) {
+  const source = String(text ?? '');
+  let folded = '';
+  const map = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const replacement = FOLD_REPLACEMENTS.get(source[i]);
+    if (replacement === undefined) {
+      folded += source[i];
+      map.push(i);
+    } else {
+      folded += replacement;
+      for (let k = 0; k < replacement.length; k += 1) map.push(i);
+    }
+  }
+  return { folded, map };
+}
+
+/**
+ * Blank out the "[page N]" markers getFullText() interleaves, replacing each
+ * with spaces of equal length. A quote spanning a page break has no marker
+ * in it, so searching the raw text can never match across the break; with
+ * the markers blanked the phrase matches, and because the replacement is
+ * length-preserving the hit offsets still line up with the original text for
+ * page-number lookup.
+ */
+export function blankPageMarkers(fullText) {
+  return String(fullText ?? '').replace(/\[page \d+\]/g, (marker) => ' '.repeat(marker.length));
+}
+
+/**
  * Locate a phrase the model claims is verbatim. Tries, in order: exact;
  * case-insensitive at a word boundary; whitespace-tolerant; and finally a
  * long-enough leading fragment (models sometimes trim a closing clause).
+ * Both sides are folded through confusable normalization first, so curly
+ * quotes, dashes, ellipses, and ligatures can't defeat a match.
  * Returns {start,end} in `text`, or null.
  */
 /**
@@ -169,11 +242,22 @@ export function findPhrase(text, phrase) {
   const needle = String(phrase ?? '').trim();
   if (!needle) return null;
 
+  // Fold once: the haystack keeps an offset map so hits translate back to
+  // the original text; the needle only needs its folded form.
+  const hay = foldConfusables(text);
+  const foldedNeedle = foldConfusables(needle).folded;
+  if (!foldedNeedle) return null;
+
   const tryPattern = (fragment) => {
     for (const flags of ['u', 'iu']) {
       try {
-        const match = new RegExp(phrasePattern(fragment), flags).exec(text);
-        if (match) return { start: match.index, end: match.index + match[0].length };
+        const match = new RegExp(phrasePattern(fragment), flags).exec(hay.folded);
+        if (match) {
+          const start = hay.map[match.index];
+          const last = match.index + match[0].length - 1;
+          const end = (hay.map[last] ?? hay.map[match.index]) + 1;
+          return { start, end };
+        }
       } catch {
         /* an unusual fragment broke the regex; fall through */
       }
@@ -182,7 +266,7 @@ export function findPhrase(text, phrase) {
   };
 
   // The full phrase first: exact, then case-insensitive.
-  const full = tryPattern(needle);
+  const full = tryPattern(foldedNeedle);
   if (full) return full;
 
   // A model quote sometimes trims a closing clause, so fall back to
@@ -192,7 +276,7 @@ export function findPhrase(text, phrase) {
   // whole fallback for every shorter prefix of every prefix — quadratic —
   // which froze the app when a long quote didn't match.)
   if (needle.length > 40) {
-    const words = needle.split(/\s+/);
+    const words = foldedNeedle.split(/\s+/);
     for (let count = words.length - 1; count >= 4; count -= 1) {
       const fragment = words.slice(0, count).join(' ');
       if (fragment.length < 24) break;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findPhrase, findQuote, normalizeWhitespace, CONTEXT_LENGTH } from '../src/anchor/text.js';
+import { findPhrase, findQuote, normalizeWhitespace, blankPageMarkers, foldConfusables, CONTEXT_LENGTH } from '../src/anchor/text.js';
 
 const PASSAGE =
   'The mind is not a vessel to be filled but a fire to be kindled. ' +
@@ -111,4 +111,50 @@ test('findPhrase returns null quickly for a long quote absent from a long docume
 test('findPhrase rejects an empty phrase', () => {
   assert.equal(findPhrase('some text', '   '), null);
   assert.equal(findPhrase('some text', null), null);
+});
+
+test('findPhrase folds curly quotes and dashes', () => {
+  const text = 'She said \u201chello\u201d \u2014 and left the room quietly.';
+  const quote = 'She said "hello" - and left the room quietly.';
+  const hit = findPhrase(text, quote);
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase folds ligatures', () => {
+  const text = 'The \ufb01rst chapter covers the \ufb02ow of funds.';
+  const hit = findPhrase(text, 'The first chapter covers the flow of funds.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('findPhrase folds an ellipsis and maps offsets back to the original', () => {
+  const text = 'To be\u2026 or not to be, that is the question.';
+  const hit = findPhrase(text, 'To be... or not to be, that is the question.');
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), text);
+});
+
+test('blankPageMarkers is length-preserving and removes markers', () => {
+  const full = 'tail of page.\n\n[page 13]\nHead of the next page.';
+  const blanked = blankPageMarkers(full);
+  assert.equal(blanked.length, full.length);
+  assert.ok(!/\[page \d+\]/.test(blanked));
+  const hit = findPhrase(blanked, 'tail of page. Head of the next page.');
+  assert.ok(hit);
+  // The hit offset still lines up with the original for page lookup.
+  assert.ok(hit.start < full.indexOf('[page 13]'));
+  const marker = /\[page (\d+)\]/g;
+  let match;
+  let page = null;
+  while ((match = marker.exec(full)) !== null && match.index < hit.start) page = Number(match[1]);
+  assert.equal(page, null); // hit starts before the marker: page 12's tail
+});
+
+test('findPhrase matches a quote spanning a page boundary once markers are blanked', () => {
+  const full = 'Introduction.\n\n[page 7]\nThe next chapter opens with a bold claim about the world.';
+  const quote = 'Introduction. The next chapter opens with a bold claim about the world.';
+  assert.equal(findPhrase(full, quote), null); // raw: the marker is in the way
+  const hit = findPhrase(blankPageMarkers(full), quote);
+  assert.ok(hit);
 });
