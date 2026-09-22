@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { studyPrompt, STUDY_SYSTEM } from '../electron/lib/prompts/study.js';
 import { isMarkableTerm } from '../src/terms.js';
 import { VOCAB_KINDS, VOCAB_EXAMPLES, VOCAB_GUIDE, normalizeVocabKind, vocabExampleBlock } from '../electron/lib/prompts/vocab.js';
+import { isConcise, isSubstantive, countSentences } from '../electron/lib/cardtext.js';
 import { findPhrase } from '../src/anchor/text.js';
 
 /* ---------------- the prompt itself ---------------- */
@@ -98,4 +99,47 @@ test('normalizeVocabKind accepts our kinds and coerces a model’s synonyms, def
   assert.equal(normalizeVocabKind('concept'), 'term');
   assert.equal(normalizeVocabKind(undefined), 'term');
   assert.equal(normalizeVocabKind(42), 'term');
+});
+
+/* ---------------- definitions must define, not summarize ---------------- */
+
+test('the guide demands a definition of the thing, not one passage statistic', () => {
+  assert.match(VOCAB_GUIDE, /DEFINES the item/);
+  assert.match(VOCAB_GUIDE, /never summarizes the passage/);
+  // The anti-pattern is named outright: a back that recycles one fact from the page.
+  assert.match(VOCAB_GUIDE, /winning white voters by 10 points/);
+  assert.match(VOCAB_GUIDE, /says nothing about who Trump is/);
+  // …and the good pattern is shown: identity, significance, principles, chronology.
+  assert.match(VOCAB_GUIDE, /45th and 47th US president/);
+  assert.match(VOCAB_GUIDE, /impeached twice/);
+  // Backs that are only true of this passage get rewritten as what the thing is.
+  assert.match(VOCAB_GUIDE, /rewrite it to say what the thing IS/);
+});
+
+test('each kind asks for identity and significance, not the passage\'s numbers', () => {
+  assert.match(VOCAB_GUIDE, /the movement or principles they stand for/);
+  assert.match(VOCAB_GUIDE, /Define the PERSON, not the passage's numbers about them/);
+  assert.match(VOCAB_GUIDE, /what happened and what it changed or settled/);
+  assert.match(VOCAB_GUIDE, /the principle or doctrine it is remembered for/);
+  assert.match(VOCAB_GUIDE, /the one association or consequence that makes it stick/);
+});
+
+test('every example back fits the guide\'s own ceiling and the card quality checks', () => {
+  for (const example of VOCAB_EXAMPLES) {
+    for (const item of example.items) {
+      const words = item.definition.split(/\s+/).filter(Boolean).length;
+      assert.ok(words <= 45, `${item.term}: ${words} words exceeds the 45-word ceiling`);
+      assert.ok(countSentences(item.definition) <= 2, `${item.term}: more than two sentences`);
+      assert.ok(isConcise(item.definition), `${item.term}: fails isConcise`);
+      assert.ok(isSubstantive(item.definition, item.term), `${item.term}: fails isSubstantive`);
+    }
+  }
+});
+
+test('example person backs lead with identity and significance, not a passage statistic', () => {
+  const byTerm = Object.fromEntries(VOCAB_EXAMPLES.flatMap((example) => example.items).map((item) => [item.term, item]));
+  assert.match(byTerm['King John'].definition, /^King of England \(r\. 1199–1216\):/);
+  assert.match(byTerm['King John'].definition, /Magna Carta/);
+  assert.match(byTerm['Robert Fitzwalter'].definition, /English baron who led the 1215 revolt/);
+  assert.match(byTerm['Magna Carta'].definition, /germ of due process/);
 });
