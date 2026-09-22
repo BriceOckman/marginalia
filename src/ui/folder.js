@@ -431,11 +431,17 @@ function renderCards(host, app, view, searchWasFocused = false) {
           ? `${cards.length} of ${source.length} match`
           : `${view.aggregate.totals.flashcards} cards across ${view.aggregate.totals.readings} readings`,
       }),
-      searchBox(query, (value) => {
-        view.cardSearch = value;
-        view.cardLimit = CARD_PAGE_SIZE;
-        app.render();
-      }),
+      searchBox(
+        query,
+        (value) => {
+          view.cardSearch = value;
+          view.cardLimit = CARD_PAGE_SIZE;
+          app.render();
+        },
+        // Same as the folder Highlights search: the query applies on Enter
+        // so typing a full query never loses the caret to a re-render.
+        { applyOnEnterOnly: true }
+      ),
       consolidating
         ? el('span', {}, thinkingIndicator(view.consolidateProgress?.label ?? 'Consolidating'))
         : el('button', {
