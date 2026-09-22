@@ -282,6 +282,254 @@ export async function chatCompletion({
   return { text, model: servedBy, usage: body.usage ?? null, finishReason, reasoningTokens: thought };
 }
 
+/**
+ * Read a WHATWG byte stream (or any async iterable of Uint8Array/string
+ * chunks) as parsed Server-Sent Event payloads. Lines are reassembled across
+ * chunk boundaries; `:comments`, `event:`/`id:` lines and empty `data:` lines
+ * are ignored; `data: [DONE]` terminates the stream.
+ */
+async function* ssePayloads(body) {
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatch = function* (line) {
+    const trimmed = line.replace(/\r$/, '');
+    if (!trimmed.startsWith('data:')) return;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === '[DONE]') return;
+    yield JSON.parse(data);
+  };
+
+  for await (const chunk of body) {
+    buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+    let index;
+    while ((index = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      yield* dispatch(line);
+    }
+  }
+  const tail = buffer.trim();
+  if (tail) yield* dispatch(tail);
+}
+
+function throwIfAborted(signal) {
+  if (!signal) return;
+  if (typeof signal.throwIfAborted === 'function') signal.throwIfAborted();
+  else if (signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+}
+
+/**
+ * A single streaming attempt: opens the SSE stream (the part that may retry)
+ * and yields `{ type: 'token', text }` for every content delta. Returns the
+ * assembled answer and its metadata. Throws `ApiError` for HTTP/network
+ * failures, and an `AbortError`-named error when the caller's `signal` fired
+ * or the timeout elapsed mid-stream.
+ */
+async function* attemptStream({
+  url,
+  payload,
+  apiKey,
+  label,
+  timeoutMs,
+  attempts,
+  gate,
+  fetchImpl,
+  sleepImpl,
+  signal,
+}) {
+  if (!apiKey) throw new ApiError('No OpenRouter API key set. Add one in Settings (⌘,).');
+  throwIfAborted(signal);
+
+  let res = null;
+  let reasoningStripped = false;
+
+  for (let attempt = 1; ; attempt += 1) {
+    throwIfAborted(signal);
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener?.('abort', onExternalAbort);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      res = await gate(() =>
+        fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            ...APP_HEADERS,
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        })
+      );
+    } catch (err) {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onExternalAbort);
+      if (timedOut) {
+        const error = new ApiError(
+          `The model did not respond within ${Math.round(timeoutMs / 1000)}s (${label}). ` +
+            'Try again, or pick a different model in Settings.'
+        );
+        if (attempt < attempts) {
+          await sleepImpl(backoff(attempt));
+          continue;
+        }
+        throw error;
+      }
+      // A deliberate stop is never retried.
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
+      const error = new ApiError(`Could not reach OpenRouter: ${err?.message ?? err}`);
+      if (attempt < attempts) {
+        await sleepImpl(backoff(attempt));
+        continue;
+      }
+      throw error;
+    }
+    clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onExternalAbort);
+
+    if (res.ok) break;
+
+    const message = await describeHttpError(res);
+    const error = new ApiError(message);
+    error.status = res.status;
+    // Not every provider accepts the reasoning parameter; fall back plainly.
+    if (!reasoningStripped && payload.reasoning && res.status === 400 && looksLikeReasoningRejection(message)) {
+      reasoningStripped = true;
+      const { reasoning: _dropped, ...plain } = payload;
+      payload = plain;
+      continue;
+    }
+    const retryable = res.status === 429 || res.status >= 500;
+    if (!retryable || attempt >= attempts) throw error;
+    const retryAfter = Number(res.headers?.get?.('retry-after'));
+    await sleepImpl(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoff(attempt));
+  }
+
+  let text = '';
+  let finishReason = null;
+  let usage = null;
+  let servedBy = payload.model;
+
+  try {
+    for await (const event of ssePayloads(res.body)) {
+      throwIfAborted(signal);
+      const choice = event?.choices?.[0];
+      const delta = choice?.delta?.content;
+      // Reasoning deltas (delta.reasoning) are dropped on purpose: reasoning
+      // is excluded from the payload, and thinking out loud is never the answer.
+      if (typeof delta === 'string' && delta) {
+        text += delta;
+        yield { type: 'token', text: delta };
+      }
+      finishReason = choice?.finish_reason ?? choice?.native_finish_reason ?? finishReason;
+      if (event?.usage) usage = event.usage;
+      if (event?.model) servedBy = event.model;
+    }
+  } catch (err) {
+    if (signal?.aborted || err?.name === 'AbortError') throw err;
+    // The caller keeps the partial text (attached here) and shows the error.
+    const error = new ApiError(`The answer stopped arriving mid-stream: ${err?.message ?? err}`);
+    error.partial = text;
+    throw error;
+  }
+
+  return { text, model: servedBy, usage, finishReason };
+}
+
+/**
+ * Streaming twin of chatCompletion: real token streaming over OpenRouter's
+ * SSE endpoint. An async generator yielding `{ type: 'token', text }` for each
+ * content delta as it arrives, and finally `{ type: 'done', text, model,
+ * usage, finishReason, reasoningTokens }` with the assembled answer.
+ *
+ * Retries (429/5xx, reasoning-parameter rejection) happen before the first
+ * token, where restarting is invisible. Once tokens have flowed, a failure
+ * surfaces immediately with the partial text attached, so the caller can keep
+ * it. Pass `signal` (an AbortController's signal) to cancel mid-stream.
+ */
+export async function* streamChatCompletion({
+  apiKey,
+  model,
+  system,
+  messages,
+  maxTokens = 1600,
+  label = 'request',
+  reasoningEffort = 'none',
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  attempts = MAX_ATTEMPTS,
+  gate = (fn) => fn(),
+  fetchImpl = fetch,
+  sleepImpl = defaultSleep,
+  signal = null,
+  allowBudgetRetry = true,
+} = {}) {
+  if (!apiKey) throw new ApiError('No OpenRouter API key set. Add one in Settings (⌘,).');
+
+  const full = [...(system ? [{ role: 'system', content: system }] : []), ...messages];
+  const reasoning = reasoningParam(reasoningEffort);
+  const basePayload = {
+    model,
+    max_tokens: maxTokens,
+    messages: full,
+    stream: true,
+    // Without this OpenRouter omits the trailing usage event.
+    stream_options: { include_usage: true },
+  };
+
+  let budget = maxTokens;
+  let budgetRetried = false;
+  for (;;) {
+    const payload = reasoning ? { ...basePayload, reasoning, max_tokens: budget } : { ...basePayload, max_tokens: budget };
+    const final = yield* attemptStream({
+      url: `${OPENROUTER}/chat/completions`,
+      payload,
+      apiKey,
+      label,
+      timeoutMs,
+      attempts,
+      gate,
+      fetchImpl,
+      sleepImpl,
+      signal,
+    });
+    // A reply that spent its whole budget thinking arrives with empty content
+    // and finish_reason "length". Nothing was yielded, so restarting with a
+    // bigger budget is invisible to the caller.
+    if (!final.text && final.finishReason === 'length' && allowBudgetRetry && !budgetRetried && budget < MAX_OUTPUT_BUDGET) {
+      budgetRetried = true;
+      budget = nextBudget(budget);
+      continue;
+    }
+    if (!final.text && final.finishReason === 'length') {
+      throw new ApiError(
+        `${final.model} spent its entire ${budget}-token output budget and returned nothing. ` +
+          'On OpenRouter, reasoning and the answer share one budget. ' +
+          'Set “Model thinking” to Off in Settings, or choose a model without a thinking step.'
+      );
+    }
+    if (!final.text) {
+      throw new ApiError(
+        `The model returned an empty response (${final.model}, finish_reason: ${final.finishReason ?? 'unknown'}).`
+      );
+    }
+    yield {
+      type: 'done',
+      text: final.text,
+      model: final.model,
+      usage: final.usage,
+      finishReason: final.finishReason,
+      reasoningTokens: reasoningTokens(final.usage),
+    };
+    return;
+  }
+}
+
 export async function fetchModels({ apiKey, fetchImpl = fetch, timeoutMs = 20000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
