@@ -493,18 +493,11 @@ export function renderCards(host, app) {
           text: `${cards.length} of ${all.length} match`,
         })
       : null,
-    searchBox(
-      query,
-      (value) => {
-        app.cardSearch = value;
-        app.cardLimit = CARD_PAGE_SIZE;
-        app.render();
-      },
-      // Same as the folder Highlights search: typing never applies anything
-      // (a mid-typing re-render rebuilds the box from under the caret and
-      // kicks the user out after one letter); the search runs on Enter.
-      { applyOnEnterOnly: true }
-    ),
+    searchBox(query, (value) => {
+      app.cardSearch = value;
+      app.cardLimit = CARD_PAGE_SIZE;
+      app.render();
+    }),
     el('button', {
       class: 'btn',
       text: 'Review',

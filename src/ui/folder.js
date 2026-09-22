@@ -211,8 +211,8 @@ function renderHighlights(host, app, view, searchWasFocused = false) {
     return annotation.tags?.includes(filter);
   };
 
-  // The Highlights tab mirrors the Cards tab's search, but applies it only
-  // when Enter is pressed: every word has to appear in the passage, the note,
+  // The Highlights tab mirrors the Cards tab's search exactly (only the
+  // label differs): every word has to appear in the passage, the note,
   // or the reading's name. Entries keep their reading so the per-reading
   // grouping below is preserved.
   const searchable = view.aggregate.readings.flatMap((reading) =>
@@ -250,9 +250,9 @@ function renderHighlights(host, app, view, searchWasFocused = false) {
           view.highlightSearch = value;
           app.render();
         },
-        // The search applies on Enter, like the notecard search's Enter path:
-        // typing must never re-render the box from under the caret.
-        { placeholder: 'Search highlights', applyOnEnterOnly: true }
+        // Same mechanics as the notecard search: debounced live filtering.
+        // Only the label differs.
+        { placeholder: 'Search highlights' }
       )
     )
   );
@@ -431,17 +431,11 @@ function renderCards(host, app, view, searchWasFocused = false) {
           ? `${cards.length} of ${source.length} match`
           : `${view.aggregate.totals.flashcards} cards across ${view.aggregate.totals.readings} readings`,
       }),
-      searchBox(
-        query,
-        (value) => {
-          view.cardSearch = value;
-          view.cardLimit = CARD_PAGE_SIZE;
-          app.render();
-        },
-        // Same as the folder Highlights search: the query applies on Enter
-        // so typing a full query never loses the caret to a re-render.
-        { applyOnEnterOnly: true }
-      ),
+      searchBox(query, (value) => {
+        view.cardSearch = value;
+        view.cardLimit = CARD_PAGE_SIZE;
+        app.render();
+      }),
       consolidating
         ? el('span', {}, thinkingIndicator(view.consolidateProgress?.label ?? 'Consolidating'))
         : el('button', {

@@ -37,7 +37,7 @@ function keyEvent(key) {
   return event;
 }
 
-/* ---------------- applyOnEnterOnly (folder Highlights search) ---------------- */
+/* ---------------- applyOnEnterOnly mode ---------------- */
 
 test('typing never applies the search until Enter', async () => {
   const applied = [];
