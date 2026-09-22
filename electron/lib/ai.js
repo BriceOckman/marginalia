@@ -7,10 +7,19 @@ import { parseQuizJson, shuffleChoices } from './quizjson.js';
 import { cleanCardBack, selfReferentialMatch, isSubstantive, isConcise } from './cardtext.js';
 import { parseGroupsJson, parseMergedCard } from './groupjson.js';
 import {
+  CANNOT_ANSWER_INSTRUCTION,
+  WEB_FALLBACK_SYSTEM,
+  extractCannotAnswer,
+  webSearchPlugin,
+  webSourceLinks,
+  appendSourcesSection,
+} from './websources.js';
+import {
   chatCompletion,
   fetchModels,
   createGate,
   createPool,
+  ApiError,
   DEFAULT_TIMEOUT_MS,
 } from './openrouter.js';
 
@@ -190,6 +199,13 @@ const CITATION_RULES =
  * Passage-scoped Q&A. `history` is prior turns for this passage so follow-up
  * questions keep their thread. `sourceLabel` (e.g. "p. 4" or '§ "Methods"')
  * tells the model where the passage comes from so its citations are exact.
+ *
+ * Automatic web fallback: the document-grounded answer is tried first, as
+ * today. If the model reports the text does not contain the answer (via the
+ * [[NOT_IN_TEXT]] marker) — or there was no context at all — a second call
+ * answers from the model's knowledge plus live web search, automatically and
+ * without a permission prompt. The result carries `via: 'web'` so the
+ * renderer can mark it as web-sourced.
  */
 export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
   const settings = getSettings();
@@ -222,16 +238,63 @@ export async function explain({ docTitle, passage, question, history = [], sourc
     messages.push({ role: 'user', content: question });
   }
 
-  return chat({
-    system:
-      READER_SYSTEM +
-      CITATION_RULES +
-      ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
-      'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
-    messages,
-    maxTokens: 1400,
-    label: 'explanation',
-  });
+  const hasContext = String(passage ?? '').trim().length > 0;
+
+  if (hasContext) {
+    const grounded = await chat({
+      system:
+        READER_SYSTEM +
+        CITATION_RULES +
+        CANNOT_ANSWER_INSTRUCTION +
+        ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
+        'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
+      messages,
+      maxTokens: 1400,
+      label: 'explanation',
+    });
+    const missingNote = extractCannotAnswer(grounded.text);
+    if (missingNote === null) {
+      return { ...grounded, via: 'document' };
+    }
+    // The marker line never reaches the reader: the fallback below replaces
+    // the refusal. Keep its one-sentence note for the error path.
+    return explainFromWeb({ docTitle, messages, missingNote, settings });
+  }
+
+  // No retrievable context (e.g. an empty or unscanned page): skip the
+  // grounded call and go straight to the web-backed answer.
+  return explainFromWeb({ docTitle, messages, missingNote: null, settings });
+}
+
+/**
+ * Web-backed answer for a question the document could not answer. Uses the
+ * user's own model and OpenRouter API key with the web-search plugin — no new
+ * credentials — and appends a Sources list from the search annotations the
+ * model did not already link inline.
+ */
+async function explainFromWeb({ docTitle, messages, missingNote, settings }) {
+  let result;
+  try {
+    result = await chatCompletion({
+      apiKey: getApiKey(),
+      model: settings.model,
+      system: WEB_FALLBACK_SYSTEM,
+      messages,
+      maxTokens: 1400,
+      label: 'explanation (web fallback)',
+      reasoningEffort: settings.reasoningEffort ?? 'none',
+      timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
+      gate,
+      plugins: webSearchPlugin(5),
+    });
+  } catch (err) {
+    throw new ApiError(
+      `I couldn't find this in "${docTitle}"${missingNote ? ` — ${missingNote}` : ''}, ` +
+        `and the web lookup failed: ${err.message}`
+    );
+  }
+  const links = webSourceLinks(result.annotations, result.text);
+  return { ...result, text: appendSourcesSection(result.text, links), via: 'web' };
 }
 
 /**

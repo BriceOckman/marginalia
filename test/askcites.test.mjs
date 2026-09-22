@@ -71,3 +71,43 @@ test('existing markdown still renders', () => {
   assert.match(html, /<em>ital<\/em>/);
   assert.match(html, /<code>code<\/code>/);
 });
+
+/* ---------------- web-source links (Ask fallback) ---------------- */
+
+test('markdown links become web-src links opening in the browser', () => {
+  const html = renderMarkdown('See [the docs](https://example.com/docs) for details.');
+  assert.match(
+    html,
+    /<a class="web-src" href="https:\/\/example\.com\/docs" target="_blank" rel="noopener" title="Open source in browser">the docs<\/a>/
+  );
+  assert.ok(!html.includes('class="cite"'));
+});
+
+test('web-src links are visually distinct from document citations', () => {
+  const html = renderMarkdown('From [p. 3] and [the docs](https://example.com/docs).');
+  assert.ok(html.includes('class="cite"'), 'document citation keeps its class');
+  assert.ok(html.includes('class="web-src"'), 'web source gets its own class');
+});
+
+test('links to blocked hosts degrade to plain text', () => {
+  const html = renderMarkdown('Per [a thread](https://www.reddit.com/r/x) and [a post](https://x.com/y).');
+  assert.ok(!html.includes('<a class="web-src"'), 'no clickable link to blocked hosts');
+  assert.ok(!html.includes('reddit.com'), 'blocked URLs are dropped, not shown');
+  assert.ok(html.includes('a thread'), 'the label text survives');
+});
+
+test('non-http links are never linkified', () => {
+  const html = renderMarkdown('Try [click](javascript:alert(1)) me.');
+  assert.ok(!html.includes('href="javascript:'), 'javascript: URLs are not linked');
+});
+
+test('query strings survive entity round-tripping in hrefs', () => {
+  const html = renderMarkdown('See [results](https://example.com/s?a=1&b=2).');
+  assert.ok(html.includes('href="https://example.com/s?a=1&amp;b=2"'), 'href stays valid HTML');
+});
+
+test('the appended Sources section renders as web-src links', () => {
+  const html = renderMarkdown('The answer.\n\n**Sources:**\n- [Example](https://example.com/a)');
+  assert.ok(html.includes('<strong>Sources:</strong>'));
+  assert.match(html, /<a class="web-src" href="https:\/\/example\.com\/a"/);
+});

@@ -211,6 +211,10 @@ export async function chatCompletion({
   fetchImpl = fetch,
   sleepImpl = defaultSleep,
   allowBudgetRetry = true,
+  // OpenRouter plugins, e.g. [{ id: 'web' }] for the web-search plugin. Sent
+  // as a top-level body field; the router runs them before the model sees the
+  // request, so they compose with any model the user has picked.
+  plugins = null,
 }) {
   if (!apiKey) throw new ApiError('No OpenRouter API key set. Add one in Settings (⌘,).');
 
@@ -230,6 +234,7 @@ export async function chatCompletion({
     );
 
   const basePayload = { model, max_tokens: maxTokens, messages: full };
+  if (plugins?.length) basePayload.plugins = plugins;
 
   let body;
   try {
@@ -248,6 +253,9 @@ export async function chatCompletion({
   const finishReason = choice?.finish_reason ?? choice?.native_finish_reason ?? null;
   const thought = reasoningTokens(body.usage);
   const servedBy = body.model ?? model;
+  // Web-search url_citation annotations (titles + URLs of the results the
+  // model drew on). Only present when a search plugin ran.
+  const annotations = choice?.message?.annotations ?? null;
 
   if (!text && finishReason === 'length') {
     if (allowBudgetRetry && maxTokens < MAX_OUTPUT_BUDGET) {
@@ -265,6 +273,7 @@ export async function chatCompletion({
         fetchImpl,
         sleepImpl,
         allowBudgetRetry: false,
+        plugins,
       });
     }
     throw new ApiError(
@@ -279,7 +288,7 @@ export async function chatCompletion({
     throw new ApiError(`The model returned an empty response (${servedBy}, finish_reason: ${finishReason ?? 'unknown'}).`);
   }
 
-  return { text, model: servedBy, usage: body.usage ?? null, finishReason, reasoningTokens: thought };
+  return { text, model: servedBy, usage: body.usage ?? null, finishReason, reasoningTokens: thought, annotations };
 }
 
 export async function fetchModels({ apiKey, fetchImpl = fetch, timeoutMs = 20000 } = {}) {

@@ -62,6 +62,9 @@ export function relativeTime(iso) {
  * Citation syntax (emitted by Ask per the prompt's citation rules):
  *   [p. 12]           → link with data-page="12" (PDFs; context has [page N])
  *   [§ "Section Name"] → link with data-section="Section Name" (HTML/DOCX)
+ * Web sources (emitted by the web-backed Ask fallback as Markdown links):
+ *   [label](https://…) → <a class="web-src" target="_blank">, opened in the
+ *                         real browser; blocked hosts degrade to plain text
  * A `>` line becomes <blockquote class="quote">; clicking it jumps to the
  * quoted passage in the document (handled by the Ask tab).
  */
@@ -90,8 +93,57 @@ export function renderMarkdown(source) {
         return `<a class="cite" data-section="${title}" title="Go to section">${escapeHtml(label)}</a>`;
       });
 
+  /**
+   * Hosts that are never linked as web sources (mirrors BLOCKED_HOSTS in
+   * electron/lib/websources.js — keep the two in sync). A model-emitted link
+   * to one degrades to plain text instead of a clickable link.
+   */
+  const BLOCKED_SOURCE_HOSTS = [
+    'reddit.com',
+    'quora.com',
+    'answers.yahoo.com',
+    'facebook.com',
+    'twitter.com',
+    'x.com',
+    'instagram.com',
+    'tiktok.com',
+    'threads.net',
+    'pinterest.com',
+    'tumblr.com',
+    '4chan.org',
+  ];
+  const isBlockedSourceUrl = (href) => {
+    let host;
+    try {
+      host = new URL(href).hostname.toLowerCase().replace(/\.$/, '');
+    } catch {
+      return true;
+    }
+    return BLOCKED_SOURCE_HOSTS.some(
+      (blocked) => host === blocked || host.endsWith(`.${blocked}`)
+    );
+  };
+
+  /**
+   * Turn Markdown links [label](https://…) into external links. Runs on
+   * already-escaped text, after linkifyCitations (whose anchors carry no href,
+   * so the two never collide). External links get class="web-src" — styled
+   * distinctly from document citations — and target="_blank", which the main
+   * process opens in the real browser. Only http(s) URLs; anything else, and
+   * any blocked host, degrades to plain text.
+   */
+  const linkifyExternal = (text) =>
+    text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (match, label, url) => {
+      const href = unescapeEntities(url);
+      if (!/^https?:\/\//i.test(href) || isBlockedSourceUrl(href)) return label;
+      return (
+        `<a class="web-src" href="${escapeHtml(href)}" target="_blank" ` +
+        `rel="noopener" title="Open source in browser">${label}</a>`
+      );
+    });
+
   const inline = (text) =>
-    linkifyCitations(text)
+    linkifyExternal(linkifyCitations(text))
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>');

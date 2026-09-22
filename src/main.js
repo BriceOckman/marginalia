@@ -3137,7 +3137,10 @@ async function ask(question, conversation) {
     });
 
     upsertConversation(target.key, {
-      messages: [...priorMessages, { role: 'assistant', content: result.text }],
+      messages: [
+        ...priorMessages,
+        { role: 'assistant', content: result.text, via: result.via ?? 'document' },
+      ],
     });
   } catch (err) {
     toast(err.message, 'error', 8000);
