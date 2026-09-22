@@ -1402,8 +1402,11 @@ export function renderAsk(host, app) {
               class: 'link-btn danger',
               style: 'margin-left:auto;',
               text: 'Delete',
-              onclick: (event) => {
+              onclick: async (event) => {
                 event.stopPropagation();
+                // Deleting a conversation with a live answer stops the stream
+                // first, so no stray tokens land after it is gone.
+                if (app.pending.askConversationKey === item.key) await app.stopAsk();
                 removeConversation(item.key);
               },
             })
@@ -1431,7 +1434,8 @@ export function renderAsk(host, app) {
       el('button', {
         class: 'link-btn danger',
         text: 'Delete',
-        onclick: () => {
+        onclick: async () => {
+          if (app.pending.askConversationKey === conversation.key) await app.stopAsk();
           removeConversation(conversation.key);
           app.activeConversationKey = null;
           app.render();
@@ -1459,8 +1463,20 @@ export function renderAsk(host, app) {
         : el('div', { class: 'msg assistant', html: renderMarkdown(message.content) })
     );
   }
-  if (app.pending.chat) {
-    thread.append(el('div', { class: 'msg assistant' }, thinkingIndicator('Thinking')));
+  // A live answer streams into its own bubble: tokens paint in place via
+  // paintStreamingAnswer (src/main.js), and the final render runs the
+  // message through the same renderMarkdown citation/quote pass as before,
+  // so citations ([p. N] / [§ "Title"]) and quote blocks behave exactly as
+  // with non-streamed answers. Before the first token, the thinking
+  // indicator holds the bubble's place. A stream for another conversation
+  // leaves this one untouched.
+  if (app.pending.chat && app.pending.askConversationKey === key) {
+    const streamed = app.pending.chatText ?? '';
+    thread.append(
+      streamed
+        ? el('div', { class: 'msg assistant is-streaming', html: renderMarkdown(streamed) })
+        : el('div', { class: 'msg assistant' }, thinkingIndicator('Thinking'))
+    );
   }
   // Citation links and quote blocks deep-link into the document: [p. N] jumps
   // to the page, [§ "Title"] to the section, and clicking a quoted block
@@ -1535,6 +1551,16 @@ function composer(app, conversation) {
     'div',
     { class: 'composer' },
     textarea,
-    el('button', { class: 'btn btn-primary', text: 'Ask', onclick: send })
+    // While an answer streams, the Ask button becomes Stop: it keeps the
+    // partial answer as the message. A typed follow-up still sends — ask()
+    // stops the running stream first.
+    app.pending.chat
+      ? el('button', {
+          class: 'btn',
+          text: 'Stop',
+          title: 'Stop generating',
+          onclick: () => app.stopAsk(),
+        })
+      : el('button', { class: 'btn btn-primary', text: 'Ask', onclick: send })
   );
 }

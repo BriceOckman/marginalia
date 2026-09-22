@@ -8,6 +8,7 @@ import { cleanCardBack, selfReferentialMatch, isSubstantive, isConcise } from '.
 import { parseGroupsJson, parseMergedCard } from './groupjson.js';
 import {
   chatCompletion,
+  streamChatCompletion,
   fetchModels,
   createGate,
   createPool,
@@ -190,9 +191,11 @@ const CITATION_RULES =
  * Passage-scoped Q&A. `history` is prior turns for this passage so follow-up
  * questions keep their thread. `sourceLabel` (e.g. "p. 4" or '§ "Methods"')
  * tells the model where the passage comes from so its citations are exact.
+ *
+ * The prompt construction lives in buildExplainMessages so the streaming twin
+ * below asks with byte-identical messages.
  */
-export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
-  const settings = getSettings();
+function buildExplainMessages({ docTitle, passage, question, history = [], sourceLabel, settings }) {
   const messages = [];
 
   messages.push({
@@ -222,15 +225,74 @@ export async function explain({ docTitle, passage, question, history = [], sourc
     messages.push({ role: 'user', content: question });
   }
 
-  return chat({
+  return {
     system:
       READER_SYSTEM +
       CITATION_RULES +
       ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
       'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
     messages,
+  };
+}
+
+export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
+  const { system, messages } = buildExplainMessages({
+    docTitle,
+    passage,
+    question,
+    history,
+    sourceLabel,
+    settings: getSettings(),
+  });
+
+  return chat({
+    system,
+    messages,
     maxTokens: 1400,
     label: 'explanation',
+  });
+}
+
+/**
+ * Streaming twin of explain: the same prompt, asked over SSE. An async
+ * generator yielding `{ type: 'token', text }` per content delta and finally
+ * `{ type: 'done', text, model, usage, finishReason, reasoningTokens }`.
+ * `signal` (an AbortController's signal) cancels mid-stream. Electron-free
+ * apart from settings/fetch; pass `fetchImpl` in tests.
+ */
+export async function* explainStream({
+  docTitle,
+  passage,
+  question,
+  history = [],
+  sourceLabel,
+  signal = null,
+  fetchImpl = fetch,
+  sleepImpl,
+}) {
+  const settings = getSettings();
+  const { system, messages } = buildExplainMessages({
+    docTitle,
+    passage,
+    question,
+    history,
+    sourceLabel,
+    settings,
+  });
+
+  yield* streamChatCompletion({
+    apiKey: getApiKey(),
+    model: settings.model,
+    system,
+    messages,
+    maxTokens: 1400,
+    label: 'explanation',
+    reasoningEffort: settings.reasoningEffort ?? 'none',
+    timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
+    gate,
+    fetchImpl,
+    ...(sleepImpl ? { sleepImpl } : {}),
+    signal,
   });
 }
 
