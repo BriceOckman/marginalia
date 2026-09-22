@@ -400,8 +400,14 @@ function openNoteEditor(card, annotation, app, { draft = null, focus = true } = 
 /**
  * A search box for a card list. Keeps focus and caret across re-renders by
  * restoring them after the host is rebuilt.
+ *
+ * By default typing applies the search after a short pause (one render per
+ * pause instead of per keystroke). With `applyOnEnterOnly`, typing never
+ * applies anything: the search runs only when Enter is pressed (Escape still
+ * clears it at once). That mode is for lists where any mid-typing re-render
+ * would rebuild the box from under the caret.
  */
-export function searchBox(value, onInput, { placeholder = 'Search cards', delay = 140 } = {}) {
+export function searchBox(value, onInput, { placeholder = 'Search cards', delay = 140, applyOnEnterOnly = false } = {}) {
   const input = el('input', {
     class: 'card-search',
     type: 'search',
@@ -419,10 +425,15 @@ export function searchBox(value, onInput, { placeholder = 'Search cards', delay 
     timer = null;
     onInput(next);
   };
-  input.addEventListener('input', () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => fire(input.value), delay);
-  });
+  if (!applyOnEnterOnly) {
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fire(input.value), delay);
+    });
+    input.addEventListener('blur', () => {
+      if (timer) fire(input.value);
+    });
+  }
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && input.value) {
       event.preventDefault();
@@ -432,9 +443,6 @@ export function searchBox(value, onInput, { placeholder = 'Search cards', delay 
       event.preventDefault();
       fire(input.value);
     }
-  });
-  input.addEventListener('blur', () => {
-    if (timer) fire(input.value);
   });
   return input;
 }

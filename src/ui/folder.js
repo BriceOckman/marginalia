@@ -22,6 +22,15 @@ function heading(text) {
   });
 }
 
+/**
+ * Whether the folder screen's search box currently holds focus. Read this
+ * before renderFolder rebuilds the screen: after replaceChildren the focused
+ * input is gone and the answer is always false. Pure; unit-tested.
+ */
+export function folderSearchFocused(host) {
+  return host.contains(document.activeElement) && !!document.activeElement?.classList?.contains('card-search');
+}
+
 function emptyState(title, body) {
   return el('div', { class: 'empty' }, el('strong', { text: title }), body);
 }
@@ -33,6 +42,12 @@ export function renderFolder(host, app) {
   // anything else must not rebuild it from under the caret.
   const active = document.activeElement;
   if (active?.classList?.contains('sheet-doc') && host.contains(active)) return;
+
+  // The screen is rebuilt from scratch below, which drops the focused search
+  // box before the tab renderers run — so capture focus now, the way the
+  // reading-level panels do before their own replaceChildren. Otherwise the
+  // first search-applying render would steal the caret mid-typing.
+  const searchWasFocused = folderSearchFocused(host);
 
   host.replaceChildren();
 
@@ -104,9 +119,9 @@ export function renderFolder(host, app) {
   }
 
   if (view.tab === 'readings') renderReadings(body, app, view);
-  else if (view.tab === 'highlights') renderHighlights(body, app, view);
+  else if (view.tab === 'highlights') renderHighlights(body, app, view, searchWasFocused);
   else if (view.tab === 'notes') renderNoteSheets(body, app, view);
-  else if (view.tab === 'cards') renderCards(body, app, view);
+  else if (view.tab === 'cards') renderCards(body, app, view, searchWasFocused);
   else renderQuiz(body, app, view);
 }
 
@@ -167,7 +182,7 @@ function renderReadings(host, app, view) {
 /* Highlights (annotations)                                              */
 /* ------------------------------------------------------------------ */
 
-function renderHighlights(host, app, view) {
+function renderHighlights(host, app, view, searchWasFocused = false) {
   const filter = view.highlightFilter ?? 'all';
   const query = view.highlightSearch ?? '';
 
@@ -196,9 +211,10 @@ function renderHighlights(host, app, view) {
     return annotation.tags?.includes(filter);
   };
 
-  // The Highlights tab mirrors the Cards tab's live search: every word has
-  // to appear in the passage, the note, or the reading's name. Entries keep
-  // their reading so the per-reading grouping below is preserved.
+  // The Highlights tab mirrors the Cards tab's search, but applies it only
+  // when Enter is pressed: every word has to appear in the passage, the note,
+  // or the reading's name. Entries keep their reading so the per-reading
+  // grouping below is preserved.
   const searchable = view.aggregate.readings.flatMap((reading) =>
     reading.annotations.filter(matches).map((annotation) => ({
       annotation,
@@ -216,7 +232,7 @@ function renderHighlights(host, app, view) {
     perReading.get(entry.reading).push(entry);
   }
 
-  host.dataset.searchFocused = String(document.activeElement?.classList.contains('card-search') ?? false);
+  host.dataset.searchFocused = String(searchWasFocused);
 
   host.append(
     el(
@@ -234,7 +250,9 @@ function renderHighlights(host, app, view) {
           view.highlightSearch = value;
           app.render();
         },
-        { placeholder: 'Search highlights' }
+        // The search applies on Enter, like the notecard search's Enter path:
+        // typing must never re-render the box from under the caret.
+        { placeholder: 'Search highlights', applyOnEnterOnly: true }
       )
     )
   );
@@ -385,7 +403,7 @@ function folderSheet(app, view) {
 /* Flashcards                                                          */
 /* ------------------------------------------------------------------ */
 
-function renderCards(host, app, view) {
+function renderCards(host, app, view, searchWasFocused = false) {
   const deck = view.deck ?? { cards: [], builtAt: null, stats: null };
   const consolidating = view.consolidating;
   const query = view.cardSearch ?? '';
@@ -398,7 +416,7 @@ function renderCards(host, app, view) {
   const source = deck.cards.length ? deck.cards : readingCards;
   const { cards, tokens, active } = filterCards(source, query);
 
-  host.dataset.searchFocused = String(document.activeElement?.classList.contains('card-search') ?? false);
+  host.dataset.searchFocused = String(searchWasFocused);
 
   host.append(
     el(

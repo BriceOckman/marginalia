@@ -5,21 +5,26 @@
  * "contract locke" finds a passage about the social contract inside a
  * reading called "Locke, Second Treatise".
  *
+ * This uses the same searching as the notecard search: matching is delegated
+ * to cardMatches from cardsearch.js (the passage stands in for the card's
+ * front, the note for its back), so the two can never drift apart on case
+ * handling, tokenization, or every-word semantics.
+ *
  * Entries are `{ annotation, reading, passage, note, readingName }`. The
  * annotation and reading ride along so the Highlights tab can keep its
  * per-reading grouping and open-on-click. Pure; unit-tested.
  */
 
-import { fold, tokenize } from './cardsearch.js';
-
-function haystack(entry) {
-  return fold([entry.passage, entry.note, entry.readingName].filter(Boolean).join(' \n '));
-}
+import { tokenize, cardMatches } from './cardsearch.js';
 
 export function highlightMatches(entry, tokens) {
-  if (tokens.length === 0) return true;
-  const text = haystack(entry);
-  return tokens.every((token) => text.includes(token));
+  // The same search the cards use: passage and note stand in for the card's
+  // front and back, so folding, tokenization, and every-word-must-appear
+  // semantics are shared, not duplicated.
+  return cardMatches(
+    { front: entry.passage, back: entry.note, readingName: entry.readingName },
+    tokens
+  );
 }
 
 /**

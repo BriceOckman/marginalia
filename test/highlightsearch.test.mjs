@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { highlightMatches, filterHighlights } from '../src/highlightsearch.js';
-import { tokenize } from '../src/cardsearch.js';
+import { tokenize, cardMatches } from '../src/cardsearch.js';
 
 const entry = (overrides = {}) => ({
   annotation: {},
@@ -64,4 +64,56 @@ test('filterHighlights keeps folder order instead of re-ranking', () => {
 
 test('filterHighlights tolerates a missing list', () => {
   assert.deepEqual(filterHighlights(null, 'x'), { highlights: [], tokens: ['x'], total: 0, active: true });
+});
+
+/* ---------------- same searching as the notecard search ---------------- */
+
+const asCard = (hl) => ({ front: hl.passage, back: hl.note, readingName: hl.readingName });
+
+const parityEntries = [
+  entry(),
+  entry({ passage: 'naïve realism and the social contract', note: 'Rousseau, not Locke' }),
+  entry({ passage: 'unrelated passage', note: '', readingName: 'Hobbes, Leviathan' }),
+  entry({ passage: null, note: undefined, readingName: '' }),
+  entry({ passage: 'CONSENT of the governed', note: 'my own gloss', readingName: 'second treatise' }),
+];
+
+const parityQueries = [
+  '',
+  '   ',
+  'consent',
+  'SOCIAL contract',
+  'naive realism',
+  'locke rousseau',
+  'hobbes leviathan',
+  'nothing matches this',
+  'consent consent', // repeated word
+  'the', // short word
+];
+
+test('highlightMatches agrees with cardMatches on equivalent entries', () => {
+  for (const hl of parityEntries) {
+    for (const query of parityQueries) {
+      const tokens = tokenize(query);
+      assert.equal(
+        highlightMatches(hl, tokens),
+        cardMatches(asCard(hl), tokens),
+        `diverged for query ${JSON.stringify(query)} on ${JSON.stringify(hl.passage)}`
+      );
+    }
+  }
+});
+
+test('the folder search inherits the card search’s case and accent folding', () => {
+  const hl = entry({ passage: 'naïve Café SOCIETY' });
+  for (const query of ['NAIVE', 'café', 'society', 'naïve café society']) {
+    assert.ok(highlightMatches(hl, tokenize(query)), query);
+  }
+  assert.ok(!highlightMatches(hl, tokenize('naivee')));
+});
+
+test('every query word must appear, across passage, note, or reading name', () => {
+  const hl = entry({ passage: 'the social contract', note: 'consent of the governed' });
+  assert.ok(highlightMatches(hl, tokenize('contract consent locke')));
+  assert.ok(!highlightMatches(hl, tokenize('contract consent hobbes')));
 });
