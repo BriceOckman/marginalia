@@ -1727,8 +1727,10 @@ async function runCardSearch() {
   state.sidecar.flashcards.pop();
   app.render();
 
-  // Typing is debounced: several keystrokes in a row must cost one render,
-  // not one per character. That is what made a big deck feel frozen.
+  // Typing never applies the search on its own: a burst of keystrokes must
+  // cost no renders at all — a mid-typing re-render rebuilds the box from
+  // under the caret and kicks the user out after one letter. Enter applies
+  // the whole query at once.
   let renders = 0;
   app.render = () => {
     renders += 1;
@@ -1743,9 +1745,13 @@ async function runCardSearch() {
   }
   check('a burst of keystrokes has not re-rendered yet', renders === 0, { renders });
   await new Promise((resolve) => setTimeout(resolve, 260));
-  check('the debounced search renders once for the whole burst', renders === 1, { renders });
+  check('typing alone never applies the search, even after a pause', renders === 0, { renders });
+  check('the list stays unfiltered until Enter', host.querySelectorAll('.card-item').length === 3);
 
-  check('typing filters the list live', host.querySelectorAll('.card-item').length === 1 && host.textContent.includes('1 of 3 match'), {
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  check('Enter applies the whole query in one render', renders === 1, { renders });
+
+  check('enter filters the list', host.querySelectorAll('.card-item').length === 1 && host.textContent.includes('1 of 3 match'), {
     shown: [...host.querySelectorAll('.card-item')].map((node) => node.dataset.id),
   });
 
