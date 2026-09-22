@@ -8,6 +8,7 @@ import {
   summarizeOverview,
   summarizeSection,
   explain,
+  explainStream,
   suggestDefinition,
   listModels,
   extractStudyItems,
@@ -246,6 +247,56 @@ handle('ai:overview', (payload) => summarizeOverview(payload));
 handle('ai:section', (payload) => summarizeSection(payload));
 handle('ai:explain', (payload) => explain(payload));
 handle('ai:define', (payload) => suggestDefinition(payload));
+
+/**
+ * Live Ask streams. `ai:explainStart` returns a stream id immediately while
+ * the answer builds in the background; tokens arrive as `ask:token` events,
+ * the assembled answer as `ask:done`, and failures as `ask:error` (carrying
+ * the partial text so the renderer can keep it). `ai:explainCancel` stops a
+ * stream mid-answer — the main process then emits `ask:done` with
+ * `cancelled: true` and whatever arrived so far.
+ */
+const askStreams = new Map();
+let askStreamSeq = 0;
+
+function startAskStream(payload) {
+  const id = `ask-${Date.now().toString(36)}-${(askStreamSeq += 1)}`;
+  const controller = new AbortController();
+  askStreams.set(id, controller);
+  (async () => {
+    let partial = '';
+    try {
+      let via = 'document';
+      for await (const event of explainStream({ ...payload, signal: controller.signal })) {
+        if (event.type === 'token') {
+          partial += event.text;
+          emitToRenderer('ask:token', { id, text: event.text });
+        } else if (event.type === 'via') {
+          via = event.via;
+          emitToRenderer('ask:via', { id, via });
+        } else if (event.type === 'done') {
+          via = event.via ?? via;
+          emitToRenderer('ask:done', { id, text: event.text, model: event.model, cancelled: false, via });
+        }
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        emitToRenderer('ask:done', { id, text: partial, cancelled: true, via });
+      } else {
+        emitToRenderer('ask:error', { id, error: err?.message ?? String(err), partial });
+      }
+    } finally {
+      askStreams.delete(id);
+    }
+  })();
+  return id;
+}
+
+handle('ai:explainStart', (payload) => startAskStream(payload));
+handle('ai:explainCancel', (id) => {
+  askStreams.get(id)?.abort();
+  return true;
+});
 handle('ai:models', () => listModels());
 handle('ai:study', (payload) => extractStudyItems(payload));
 handle('ai:digest', (payload) => digestChunk(payload));

@@ -65,6 +65,14 @@ contextBridge.exposeInMainWorld('api', {
     quiz: (payload) => call('ai:quiz', payload),
     groupTerms: (payload) => call('ai:groupTerms', payload),
     mergeCards: (payload) => call('ai:mergeCards', payload),
+    // Live Ask: explainStream starts the stream and resolves with its id;
+    // tokens, completion and errors arrive via the onAsk* subscriptions.
+    explainStream: (payload) => call('ai:explainStart', payload),
+    explainCancel: (id) => call('ai:explainCancel', id),
+    onAskToken: (cb) => subscribe('ask:token', cb),
+    onAskVia: (cb) => subscribe('ask:via', cb),
+    onAskDone: (cb) => subscribe('ask:done', cb),
+    onAskError: (cb) => subscribe('ask:error', cb),
   },
 
   listModels: () => call('ai:models'),

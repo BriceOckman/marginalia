@@ -16,6 +16,7 @@ import {
 } from './websources.js';
 import {
   chatCompletion,
+  streamChatCompletion,
   fetchModels,
   createGate,
   createPool,
@@ -200,6 +201,9 @@ const CITATION_RULES =
  * questions keep their thread. `sourceLabel` (e.g. "p. 4" or '§ "Methods"')
  * tells the model where the passage comes from so its citations are exact.
  *
+ * The prompt construction lives in buildExplainMessages so the streaming twin
+ * below asks with byte-identical messages.
+ *
  * Automatic web fallback: the document-grounded answer is tried first, as
  * today. If the model reports the text does not contain the answer (via the
  * [[NOT_IN_TEXT]] marker) — or there was no context at all — a second call
@@ -207,8 +211,7 @@ const CITATION_RULES =
  * without a permission prompt. The result carries `via: 'web'` so the
  * renderer can mark it as web-sourced.
  */
-export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
-  const settings = getSettings();
+function buildExplainMessages({ docTitle, passage, question, history = [], sourceLabel, settings }) {
   const messages = [];
 
   messages.push({
@@ -238,16 +241,33 @@ export async function explain({ docTitle, passage, question, history = [], sourc
     messages.push({ role: 'user', content: question });
   }
 
+  return {
+    system:
+      READER_SYSTEM +
+      CITATION_RULES +
+      CANNOT_ANSWER_INSTRUCTION +
+      ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
+      'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
+    messages,
+  };
+}
+
+export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
+  const settings = getSettings();
+  const { system, messages } = buildExplainMessages({
+    docTitle,
+    passage,
+    question,
+    history,
+    sourceLabel,
+    settings,
+  });
+
   const hasContext = String(passage ?? '').trim().length > 0;
 
   if (hasContext) {
     const grounded = await chat({
-      system:
-        READER_SYSTEM +
-        CITATION_RULES +
-        CANNOT_ANSWER_INSTRUCTION +
-        ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
-        'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
+      system,
       messages,
       maxTokens: 1400,
       label: 'explanation',
@@ -295,6 +315,189 @@ async function explainFromWeb({ docTitle, messages, missingNote, settings }) {
   }
   const links = webSourceLinks(result.annotations, result.text);
   return { ...result, text: appendSourcesSection(result.text, links), via: 'web' };
+}
+
+/**
+ * Streaming twin of the web-backed fallback: the same WEB_FALLBACK_SYSTEM
+ * prompt, asked over SSE with the web-search plugin. Yields `{ type: 'token',
+ * text }` per content delta and finally `{ type: 'done', text, model, usage,
+ * finishReason, reasoningTokens, via: 'web', annotations }` with the assembled
+ * answer plus its appended Sources section. The url_citation annotations are
+ * collected from the stream's deltas (and the terminal message) so the
+ * Sources list can be built without a second call.
+ */
+async function* explainWebStream({ docTitle, messages, missingNote, settings, signal = null, fetchImpl = fetch, sleepImpl }) {
+  const label = 'explanation (web fallback)';
+  let annotations = null;
+  let text = '';
+  try {
+    for await (const event of streamChatCompletion({
+      apiKey: getApiKey(),
+      model: settings.model,
+      system: WEB_FALLBACK_SYSTEM,
+      messages,
+      maxTokens: 1400,
+      label,
+      reasoningEffort: settings.reasoningEffort ?? 'none',
+      timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
+      gate,
+      plugins: webSearchPlugin(5),
+      fetchImpl,
+      ...(sleepImpl ? { sleepImpl } : {}),
+      signal,
+    })) {
+      if (event.type === 'token') {
+        text += event.text;
+        yield event;
+      } else if (event.type === 'done') {
+        if (event.annotations?.length) annotations = event.annotations;
+        const links = webSourceLinks(annotations, text);
+        yield {
+          ...event,
+          text: appendSourcesSection(text, links),
+          via: 'web',
+          annotations,
+        };
+      } else {
+        yield event;
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted || err?.name === 'AbortError') throw err;
+    throw new ApiError(
+      `I couldn't find this in "${docTitle}"${missingNote ? ` — ${missingNote}` : ''}, ` +
+        `and the web lookup failed: ${err.message}`
+    );
+  }
+}
+
+// The cannot-answer marker is emitted at the very start of the reply, so it
+// can be detected from the first bytes of the stream: once the buffered head
+// can no longer become the marker, the answer is genuinely grounded and the
+// buffer is flushed live. Buffering only the head keeps streaming immediate.
+const MARKER_HEAD_LEN = 64;
+
+function markerHeadStatus(head) {
+  const marker = '[[NOT_IN_TEXT]]';
+  const trimmed = head.replace(/^\s+/, '');
+  if (trimmed.length === 0) return 'undecided';
+  if (marker.startsWith(trimmed)) return 'undecided';
+  if (trimmed.startsWith(marker)) return 'marker';
+  return 'grounded';
+}
+
+/**
+ * Streaming twin of explain: the same prompt, asked over SSE. An async
+ * generator yielding `{ type: 'token', text }` per content delta and finally
+ * `{ type: 'done', text, model, usage, finishReason, reasoningTokens, via }`.
+ * `signal` (an AbortController's signal) cancels mid-stream. Electron-free
+ * apart from settings/fetch; pass `fetchImpl` in tests.
+ *
+ * Web fallback: the grounded stream carries CANNOT_ANSWER_INSTRUCTION, so a
+ * reply that starts with the [[NOT_IN_TEXT]] marker means the document did
+ * not contain the answer. The marker is detected from the buffered head of
+ * the stream — before any of it is yielded — so the refusal never reaches
+ * the reader: the stream transparently switches to the web-backed answer
+ * (with its appended Sources section), exactly as the non-streaming explain
+ * does. With no context at all, the web-backed stream runs directly.
+ * The terminal `done` event carries `via: 'document'` or `via: 'web'` so
+ * the renderer can mark web-sourced answers.
+ */
+export async function* explainStream({
+  docTitle,
+  passage,
+  question,
+  history = [],
+  sourceLabel,
+  signal = null,
+  fetchImpl = fetch,
+  sleepImpl,
+}) {
+  const settings = getSettings();
+  const { system, messages } = buildExplainMessages({
+    docTitle,
+    passage,
+    question,
+    history,
+    sourceLabel,
+    settings,
+  });
+
+  const hasContext = String(passage ?? '').trim().length > 0;
+  if (!hasContext) {
+    // No retrievable context (e.g. an empty or unscanned page): skip the
+    // grounded call and stream the web-backed answer directly.
+    yield* explainWebStream({ docTitle, messages, missingNote: null, settings, signal, fetchImpl, sleepImpl });
+    return;
+  }
+
+  const streamArgs = {
+    apiKey: getApiKey(),
+    model: settings.model,
+    system,
+    messages,
+    maxTokens: 1400,
+    label: 'explanation',
+    reasoningEffort: settings.reasoningEffort ?? 'none',
+    timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
+    gate,
+    fetchImpl,
+    ...(sleepImpl ? { sleepImpl } : {}),
+    signal,
+  };
+
+  // Buffer the head of the grounded stream until the cannot-answer marker
+  // can be confirmed or ruled out. The marker is emitted first, so the
+  // decision lands within the first bytes and genuine answers still stream
+  // live; only the tiny head is ever delayed.
+  let head = '';
+  let decided = false;
+  let doneEvent = null;
+
+  for await (const event of streamChatCompletion(streamArgs)) {
+    if (event.type === 'token' && !decided) {
+      head += event.text;
+      const status = markerHeadStatus(head.slice(0, MARKER_HEAD_LEN));
+      if (status === 'marker') {
+        // The document did not contain the answer: drop the buffered head
+        // (the marker line never reaches the reader) and stream the
+        // web-backed answer instead. The via event lets the renderer mark
+        // the answer as web-sourced even if the stream is cancelled.
+        const missingNote = extractCannotAnswer(head) ?? '';
+        yield { type: 'via', via: 'web' };
+        yield* explainWebStream({ docTitle, messages, missingNote, settings, signal, fetchImpl, sleepImpl });
+        return;
+      }
+      if (status === 'grounded' || head.length >= MARKER_HEAD_LEN) {
+        decided = true;
+        yield { type: 'token', text: head };
+        head = '';
+      }
+      continue;
+    }
+    if (event.type === 'token') {
+      yield event;
+      continue;
+    }
+    if (event.type === 'done') {
+      doneEvent = event;
+      continue;
+    }
+    yield event;
+  }
+
+  // The stream ended while still undecided (a very short reply): decide on
+  // the full head.
+  if (!decided) {
+    if (markerHeadStatus(head.slice(0, MARKER_HEAD_LEN)) === 'marker') {
+      const missingNote = extractCannotAnswer(head) ?? '';
+      yield { type: 'via', via: 'web' };
+      yield* explainWebStream({ docTitle, messages, missingNote, settings, signal, fetchImpl, sleepImpl });
+      return;
+    }
+    if (head) yield { type: 'token', text: head };
+  }
+  if (doneEvent) yield { ...doneEvent, via: 'document' };
 }
 
 /**

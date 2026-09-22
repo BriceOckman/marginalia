@@ -56,6 +56,7 @@ import {
 } from './chunks.js';
 import { describeRange, findPhrase, blankPageMarkers, offsetsToRange, rectsForRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { ensureStreamBubble, createStreamPainter } from './ui/streamrender.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
 import { wireReopenTab } from './ui/reopentab.js';
@@ -137,7 +138,17 @@ const app = {
   activeConversationKey: null,
   pendingSelection: null,
   pendingAskSelection: null,
-  pending: { overview: false, overviewProgress: null, sections: new Set(), chat: false },
+  pending: {
+    overview: false,
+    overviewProgress: null,
+    sections: new Set(),
+    chat: false,
+    /** Live Ask answer text painted in place while the stream runs. */
+    chatText: '',
+    askStreamId: null,
+    askConversationKey: null,
+    askPriorMessages: null,
+  },
   render,
   focusAnnotation,
   focusCard,
@@ -189,7 +200,7 @@ const app = {
   retakeFolderQuiz,
   remakeFolderQuiz,
   removeFolderQuiz,
-  openReadingQuiz,
+  takeReadingQuizInline,
   remakeReadingQuiz,
   removeReadingQuiz,
   openFolderQuizCoverage,
@@ -251,6 +262,13 @@ async function boot() {
   window.api.quiz.onDone(onQuizJobDone);
   window.api.folderQuiz.onProgress(onFolderQuizJobProgress);
   window.api.folderQuiz.onDone(onFolderQuizJobDone);
+
+  // Live Ask answers stream token-by-token from the main process; the
+  // handlers ignore events for streams that are no longer current.
+  window.api.ai.onAskToken(onAskToken);
+  window.api.ai.onAskVia(onAskVia);
+  window.api.ai.onAskDone(onAskDone);
+  window.api.ai.onAskError(onAskError);
 }
 
 /**
@@ -1747,11 +1765,67 @@ async function loadFolderReadingQuizzes() {
   }
 }
 
-/** Open a reading and start (or resume) one of its quizzes there. */
-async function openReadingQuiz(readingId, quizId, resume = false) {
-  await openReadingFromFolder(readingId);
-  if (resume) app.resumeQuiz(quizId);
-  else app.retakeQuiz(quizId);
+/**
+ * Apply a mutation to one of a folder reading's quizzes in its sidecar.
+ * The write is serialized with the other closed-reading writes, then the
+ * same mutation is mirrored onto the folder's cached copy so the Quiz
+ * tab's answered/best counts stay fresh without a reload. Fires and
+ * forgets safely from answer handlers; awaits cleanly when the caller
+ * needs the write finished first.
+ */
+async function writeReadingQuizInline(readingId, quizId, mutate) {
+  try {
+    await chainSidecarWrite(readingId, async () => {
+      const sidecar = await window.api.readSidecar(readingId);
+      const quiz = (sidecar.quizzes ?? []).find((item) => item.id === quizId);
+      if (!quiz) return;
+      mutate(quiz);
+      await window.api.writeSidecar(readingId, sidecar);
+    });
+  } catch (err) {
+    console.error('[quiz] could not save quiz progress:', err);
+    toast(`Could not save your quiz progress: ${err.message}`, 'error', 6000);
+    return;
+  }
+  const entry = (app.folderView?.readingQuizzes ?? []).find(
+    (item) => item.readingId === readingId && item.quiz.id === quizId
+  );
+  if (entry) mutate(entry.quiz);
+}
+
+/** Take (or resume) one of a folder reading's quizzes without leaving the
+ * folder view: the shared quiz runner renders in the folder's Quiz tab,
+ * pointed at the quiz loaded from the reading's sidecar. Progress and
+ * attempts keep going back to that sidecar, so the reading's own Quiz tab
+ * sees the same state. */
+async function takeReadingQuizInline(readingId, quizId, resume = false) {
+  const view = app.folderView;
+  if (!view?.aggregate) return;
+  // The list loads lazily (and may still be loading when a card is clicked),
+  // so make sure the cache is populated before looking the quiz up. A
+  // concurrent second load just re-reads the same sidecars.
+  if (!view.readingQuizzes) {
+    await loadFolderReadingQuizzes();
+  }
+  const entry = (app.folderView?.readingQuizzes ?? []).find(
+    (item) => item.readingId === readingId && item.quiz.id === quizId
+  );
+  if (!entry) {
+    toast('That quiz is no longer in this folder.', 'error', 5000);
+    return;
+  }
+  const progress = resume ? entry.quiz.inProgress : null;
+  view.tab = 'quiz';
+  view.quizState = {
+    mode: 'taking',
+    kind: 'reading',
+    readingId,
+    readingName: entry.readingName,
+    quizId,
+    index: progress?.index ?? 0,
+    answers: { ...(progress?.answers ?? {}) },
+  };
+  render();
 }
 
 /** Popup: what a folder quiz was generated from, per reading. */
@@ -1909,6 +1983,8 @@ async function remakeReadingQuiz(readingId, quizId) {
 /** The folder quiz reuses the document quiz's taking/review screens. */
 function renderFolderQuizRunner(view) {
   const state_ = view.quizState;
+  if (state_.kind === 'reading') return renderReadingQuizInlineRunner(view, state_);
+
   const quiz = (view.quizzes ?? []).find((item) => item.id === state_.quizId);
   if (!quiz) {
     view.quizState = { mode: 'setup' };
@@ -1942,6 +2018,101 @@ function renderFolderQuizRunner(view) {
     },
     onShowSource: async (question) => {
       await openReadingFromFolder(question.readingId, (question.sourceIds ?? [])[0]);
+    },
+  });
+}
+
+/**
+ * A quiz that belongs to one of the folder's readings, taken inside the
+ * folder view: the same taking/review screens as the document quiz,
+ * pointed at the quiz loaded from the reading's sidecar. Every answer
+ * persists to that sidecar; finishing records the attempt there and
+ * clears the saved progress.
+ */
+function renderReadingQuizInlineRunner(view, state_) {
+  const entry = (view.readingQuizzes ?? []).find(
+    (item) => item.readingId === state_.readingId && item.quiz.id === state_.quizId
+  );
+  if (!entry) {
+    view.quizState = { mode: 'setup' };
+    return el('div', {});
+  }
+  const { readingId, readingName, quiz } = entry;
+
+  const saveInlineProgress = () => {
+    // Fire and forget: writes serialize on the reading's chain (so answers
+    // can't reorder), and the folder's cached copy is refreshed as each
+    // write lands.
+    writeReadingQuizInline(readingId, quiz.id, (stored) => {
+      stored.inProgress = {
+        index: state_.index ?? 0,
+        answers: { ...(state_.answers ?? {}) },
+        updatedAt: new Date().toISOString(),
+      };
+    }).catch(() => {});
+  };
+
+  return renderQuizRunner(quiz, state_, {
+    onChoose: (questionId, index) => {
+      state_.answers[questionId] = index;
+      saveInlineProgress();
+      render();
+    },
+    onIndex: (index) => {
+      state_.index = index;
+      saveInlineProgress();
+      render();
+    },
+    onFinish: async () => {
+      const attempt = scoreAttempt(quiz, state_.answers);
+      await writeReadingQuizInline(readingId, quiz.id, (stored) => {
+        stored.attempts = [...(stored.attempts ?? []), attempt];
+        delete stored.inProgress;
+      });
+      view.quizState = { mode: 'results', kind: 'reading', readingId, readingName, quizId: quiz.id, attempt };
+      render();
+    },
+    onLeave: () => {
+      view.quizState = { mode: 'setup' };
+      render();
+    },
+    onRetake: async () => {
+      await writeReadingQuizInline(readingId, quiz.id, (stored) => {
+        delete stored.inProgress;
+      });
+      view.quizState = {
+        mode: 'taking',
+        kind: 'reading',
+        readingId,
+        readingName,
+        quizId: quiz.id,
+        index: 0,
+        answers: {},
+      };
+      render();
+    },
+    onNew: () => {
+      view.quizState = { mode: 'setup' };
+      render();
+    },
+    onShowSource: async (question) => {
+      // Reading quizzes' questions carry no readingId (folder quizzes do),
+      // so the reading is the one this quiz was taken from.
+      const sourceId = (question.sourceIds ?? [])[0];
+      if (sourceId) {
+        try {
+          const sidecar = await window.api.readSidecar(readingId);
+          const exists = (sidecar.annotations ?? []).some((note) => note.id === sourceId);
+          if (!exists) {
+            toast('The notes behind this question are no longer in the document.', 'error', 5000);
+            return;
+          }
+        } catch {
+          // An unreadable sidecar shouldn't block the attempt; the reader
+          // will report if it can't find the note.
+        }
+      }
+      await openReadingFromFolder(readingId, sourceId);
     },
   });
 }
@@ -3107,6 +3278,9 @@ async function askAbout(annotationId) {
 
 async function ask(question, conversation) {
   if (!requireKey()) return;
+  // A new question stops a still-streaming answer first; its partial text
+  // stays in the thread as the answer, exactly as if Stop had been hit.
+  if (app.pending.chat) await app.stopAsk();
 
   let target = conversation;
   if (!target) {
@@ -3122,19 +3296,36 @@ async function ask(question, conversation) {
   }
 
   app.pending.chat = true;
+  app.pending.chatText = '';
+  app.pending.askStreamId = null;
+  app.pending.askConversationKey = target.key;
+  app.pending.askPriorMessages = priorMessages;
   state.tab = 'ask';
   render();
 
   try {
     const passage = target.passage ? await passageContext(target) : await askDocumentContext();
+    // The conversation may be gone (or the stream stopped) by now.
+    if (!getConversation(target.key) || !app.pending.chat) return;
 
-    const result = await window.api.ai.explain({
+    const id = await window.api.ai.explainStream({
       docTitle: state.doc.name,
       passage,
       question,
-      history: target.messages,
+      history: priorMessages,
       sourceLabel: askSourceLabel(target),
     });
+    if (!app.pending.chat) {
+      // Stopped while the stream was starting; the id matches nothing now.
+      window.api.ai.explainCancel(id).catch(() => {});
+      return;
+    }
+    app.pending.askStreamId = id;
+    app.pending.askVia = 'document';
+  } catch (err) {
+    finishAskStream({ text: '', error: err?.message ?? String(err) });
+  }
+}
 
     upsertConversation(target.key, {
       messages: [
@@ -3142,12 +3333,97 @@ async function ask(question, conversation) {
         { role: 'assistant', content: result.text, via: result.via ?? 'document' },
       ],
     });
-  } catch (err) {
-    toast(err.message, 'error', 8000);
-  } finally {
-    app.pending.chat = false;
-    render();
   }
+  if (error && !cancelled) toast(error, 'error', 8000);
+  render();
+}
+
+/**
+ * Paint the in-flight answer without a full render: rebuilding the whole Ask
+ * panel per token would drop composer focus and scroll position. Token paints
+ * are coalesced to one per animation frame (streamPainter) with the latest
+ * text, and paragraphs settle one by one via paintStreamBubble
+ * (src/ui/streamrender.js) — each completed paragraph fades in once while
+ * the in-progress tail keeps streaming live — instead of the whole bubble
+ * being rebuilt per token. The bubble carries the same `msg assistant`
+ * classes, so text selection, the create-notecard toolbar and quote/citation
+ * click handling all keep working mid-stream. Follows the scroll only while
+ * the reader is already at the bottom, so reading earlier messages is never
+ * yanked away.
+ */
+function onAskToken({ id, text }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  app.pending.chatText = `${app.pending.chatText ?? ''}${text ?? ''}`;
+  paintStreamingAnswer();
+}
+
+function onAskVia({ id, via }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  app.pending.askVia = via ?? 'document';
+}
+
+function onAskDone({ id, text, cancelled, via }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  finishAskStream({
+    text: text ?? app.pending.chatText ?? '',
+    cancelled: !!cancelled,
+    via: via ?? app.pending.askVia ?? 'document',
+  });
+}
+
+function onAskError({ id, error, partial }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  finishAskStream({
+    text: partial ?? app.pending.chatText ?? '',
+    error,
+    via: app.pending.askVia ?? 'document',
+  });
+}
+
+/**
+ * Settle a stream into the conversation and re-render once. The final render
+ * runs the message through the same renderMarkdown path as before, so
+ * citations ([p. N] / [§ "Title"]) and quote blocks get their links and
+ * deep-link behavior exactly as with non-streamed answers. An empty answer
+ * leaves no message behind, matching the old error path. The message keeps
+ * its `via` ('document' or 'web') so the web-backed fallback's notice
+ * renders for the saved answer.
+ */
+function finishAskStream({ text = '', error = null, cancelled = false, via = 'document' } = {}) {
+  streamPainter.cancel(); // the full render below supersedes any pending frame
+  const key = app.pending.askConversationKey;
+  const priorMessages = app.pending.askPriorMessages ?? [];
+  const finalText = String(text ?? '');
+  app.pending.chat = false;
+  app.pending.chatText = '';
+  app.pending.askStreamId = null;
+  app.pending.askConversationKey = null;
+  app.pending.askPriorMessages = null;
+  app.pending.askVia = null;
+
+  const conversation = key ? getConversation(key) : null;
+  if (conversation && finalText.trim()) {
+    upsertConversation(key, {
+      messages: [...priorMessages, { role: 'assistant', content: finalText, via }],
+    });
+  }
+  if (error && !cancelled) toast(error, 'error', 8000);
+  render();
+}
+
+const streamPainter = createStreamPainter();
+
+function paintStreamingAnswer() {
+  const host = dom.panels.ask;
+  if (!host) return;
+  // On the first token the Thinking placeholder becomes the bubble; before
+  // PR #31's follow-up nothing ever did this swap, so the spinner spun until
+  // ask:done and the answer popped in whole.
+  const bubble = ensureStreamBubble(host);
+  if (!bubble) return;
+  streamPainter.schedule(bubble, app.pending.chatText ?? '');
+  const nearBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 160;
+  if (nearBottom) host.scrollTop = host.scrollHeight;
 }
 
 async function passageContext(conversation) {

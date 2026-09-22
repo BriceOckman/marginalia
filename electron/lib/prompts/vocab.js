@@ -13,8 +13,10 @@
  * Every item becomes a green highlight at its first mention and one flashcard:
  * the name on the front, and on the back an identifying line first (a date
  * for an event, a role and era for a person, an author and year for a
- * document, a definition for a term), then one line on why it matters in
- * this reading. The front is always the name as printed, so it can be
+ * document, a definition for a term), then one line on why it matters — the
+ * principle it established, the movement it stands for, the consequence it set
+ * in motion — anchored with the dates and events that make it recognizable.
+ * The front is always the name as printed, so it can be
  * anchored, underlined wherever it recurs, and searched.
  */
 
@@ -25,13 +27,18 @@ export const VOCAB_GUIDE = [
     'Four kinds, and every item is tagged with one:',
   '',
   '- "person": a named individual, or a named group acting as one (a party, a court, a dynasty). ' +
-    'Back: who they were — role, place, era — and the one thing they did that this text leans on.',
+    'Back: who they were — role, place, era, the movement or principles they stand for — and the ' +
+    'one or two consequential things they did. Define the PERSON, not the passage\'s numbers ' +
+    'about them: a back that only recycles one statistic from the text has failed.',
   '- "event": a dated happening — a battle, treaty signing, election, discovery, ruling, law ' +
-    'passed. Back: the date first (as precise as the text gives it), then what happened.',
+    'passed. Back: the date first (as precise as the text gives it), then what happened and what ' +
+    'it changed or settled — the consequence, not just the occurrence.',
   '- "document": a named text — a treaty, act, charter, constitution, paper, letter, speech, ' +
-    'ruling. Back: who issued it and when, and what it established.',
+    'ruling. Back: who issued it and when, what it established, and the principle or doctrine ' +
+    'it is remembered for.',
   '- "term": a technical term, named concept, doctrine, principle, or piece of jargon. Back: the ' +
-    'plain-language gist, then the precise statement of it.',
+    'plain-language gist, then the precise statement of it, then the one association or ' +
+    'consequence that makes it stick.',
   '',
   'Relevance: an item must belong to the SUBJECT of the reading — what the course would test. ' +
     'Never the book\'s apparatus: the publisher or imprint (Sage, Routledge, Oxford University ' +
@@ -49,6 +56,18 @@ export const VOCAB_GUIDE = [
     'document that is merely mentioned in passing; list the ones the passage is about or ' +
     'leans on. The back is SHORT and still makes sense months later with no ' +
     'text at hand, and never restates the front.',
+  '',
+  'The back DEFINES the item; it never summarizes the passage. A bad back recycles a single ' +
+    'fact or statistic from this page — "defeated Clinton in 2016, winning white voters by 10 ' +
+    'points while Clinton won women overall by 13" says nothing about who Trump is. A good back ' +
+    'gives the identity and why it matters: role, era and principles for a person; what ' +
+    'happened and what it changed for an event; what it established and the doctrine it set ' +
+    'down for a document; the gist and the precise statement for a term — anchored with the ' +
+    'dates and events that make it recognizable ("45th and 47th US president, 2017–2021 and ' +
+    '2025–, populist-nationalist standard-bearer of the modern GOP, impeached twice and indicted ' +
+    'after losing in 2020 — the only president to return to office after a lost re-election"). ' +
+    'If a back is only true of this passage — a poll number, a quoted line, one page\'s framing — ' +
+    'rewrite it to say what the thing IS.',
   '',
   'The shape of a back, always: ONE sentence that says plainly what it is — the everyday gist ' +
     'first, in words someone outside the field would follow, then the precise statement of it in ' +
@@ -75,22 +94,24 @@ export const VOCAB_EXAMPLES = [
         term: 'Magna Carta',
         kind: 'document',
         definition:
-          'The deal the barons forced on the king, in writing: the charter John sealed at Runnymede in ' +
-          'June 1215, binding the crown to the law and promising judgment by one\'s peers.',
+          'The charter the rebel barons forced on King John at Runnymede in June 1215: it bound ' +
+          'the crown to the law and promised judgment by one\'s peers — the germ of due process, ' +
+          'annulled within weeks and reissued ever since.',
       },
       {
         term: 'King John',
         kind: 'person',
         definition:
-          'King of England (r. 1199–1216), forced by his barons to seal Magna Carta in 1215 — and it was ' +
-          'annulled at his request within weeks.',
+          'King of England (r. 1199–1216): lost Normandy, quarreled with barons and pope, and was ' +
+          'forced to seal Magna Carta in 1215 — the archetypal overreaching monarch of English ' +
+          'constitutional myth.',
       },
       {
         term: 'Robert Fitzwalter',
         kind: 'person',
         definition:
-          'The baron who led the revolt: his occupation of London in 1215 is what forced John to ' +
-          'negotiate.',
+          'English baron who led the 1215 revolt: his occupation of London forced King John to the ' +
+          'negotiating table at Runnymede, where he sealed Magna Carta.',
       },
       {
         term: 'due process',
