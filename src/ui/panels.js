@@ -477,10 +477,14 @@ export function renderCards(host, app) {
   const header = el(
     'div',
     { class: 'cards-header', style: 'display:flex;align-items:center;gap:8px;margin-bottom:12px;' },
-    el('span', {
-      style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
-      text: active ? `${cards.length} of ${all.length} match` : `${all.length} card${all.length === 1 ? '' : 's'}`,
-    }),
+    // The tab itself ("Cards N") already shows the total, so the plain count
+    // is redundant here; only the search-match status is shown, while filtering.
+    active
+      ? el('span', {
+          style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
+          text: `${cards.length} of ${all.length} match`,
+        })
+      : null,
     searchBox(query, (value) => {
       app.cardSearch = value;
       app.cardLimit = CARD_PAGE_SIZE;
