@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { highlightMatches, filterHighlights } from '../src/highlightsearch.js';
-import { tokenize, cardMatches } from '../src/cardsearch.js';
+import { highlightMatches, rankHighlight, filterHighlights } from '../src/highlightsearch.js';
+import { tokenize, cardMatches, matchRank, filterCards, markSegments } from '../src/cardsearch.js';
 
 const entry = (overrides = {}) => ({
   annotation: {},
@@ -55,9 +55,19 @@ test('filterHighlights returns the same shape as filterCards', () => {
   assert.equal(found.highlights.length, 1);
 });
 
-test('filterHighlights keeps folder order instead of re-ranking', () => {
-  const first = entry({ passage: 'consent appears deep in this long passage about many things' });
-  const second = entry({ passage: 'consent' });
+test('filterHighlights ranks exactly like filterCards', () => {
+  // Best answer first: the passage the query names, then passages carrying
+  // every word, then note/reading-name-only matches — the card order.
+  const named = entry({ passage: 'consent' });
+  const carrying = entry({ passage: 'consent appears deep in this long passage about many things' });
+  const elsewhere = entry({ passage: 'unrelated words here', note: 'a note about consent' });
+  const { highlights } = filterHighlights([elsewhere, carrying, named], 'consent');
+  assert.deepEqual(highlights, [named, carrying, elsewhere]);
+});
+
+test('equal ranks keep arrival order, like the cards', () => {
+  const first = entry({ passage: 'consent and taxes' });
+  const second = entry({ passage: 'consent and trade' });
   const { highlights } = filterHighlights([first, second], 'consent');
   assert.deepEqual(highlights, [first, second]);
 });
@@ -116,4 +126,70 @@ test('every query word must appear, across passage, note, or reading name', () =
   const hl = entry({ passage: 'the social contract', note: 'consent of the governed' });
   assert.ok(highlightMatches(hl, tokenize('contract consent locke')));
   assert.ok(!highlightMatches(hl, tokenize('contract consent hobbes')));
+});
+
+/* ---------------- rank parity with the notecard search ---------------- */
+
+test('rankHighlight agrees with matchRank on equivalent entries', () => {
+  for (const hl of parityEntries) {
+    for (const query of parityQueries) {
+      const tokens = tokenize(query);
+      assert.equal(
+        rankHighlight(hl, tokens, query),
+        matchRank(asCard(hl), tokens, query),
+        `rank diverged for query ${JSON.stringify(query)} on ${JSON.stringify(hl.passage)}`
+      );
+    }
+  }
+});
+
+test('filterHighlights orders exactly like filterCards on equivalent lists', () => {
+  for (const query of parityQueries) {
+    const cards = parityEntries.map(asCard);
+    const expected = filterCards(cards, query).cards;
+    const { highlights } = filterHighlights(parityEntries, query);
+    assert.deepEqual(
+      highlights.map((hl) => hl.passage),
+      expected.map((card) => card.front),
+      `order diverged for query ${JSON.stringify(query)}`
+    );
+  }
+});
+
+test('ranking puts the named passage first, like the cards', () => {
+  const named = entry({ passage: 'social contract' });
+  const carrying = entry({ passage: 'a long passage about the social contract and other things' });
+  const noted = entry({ passage: 'something else entirely', note: 'the social contract' });
+  const { highlights } = filterHighlights([noted, carrying, named], 'social contract');
+  assert.deepEqual(highlights, [named, carrying, noted]);
+  // The equivalent cards come out in the same order.
+  const { cards } = filterCards([noted, carrying, named].map(asCard), 'social contract');
+  assert.deepEqual(cards.map((c) => c.front), ['social contract', carrying.passage, noted.passage]);
+});
+
+/* ---------------- mark parity with the notecard search ---------------- */
+
+test('markSegments marks highlight text exactly like card text', () => {
+  for (const hl of parityEntries) {
+    for (const query of parityQueries) {
+      const tokens = tokenize(query);
+      assert.deepEqual(
+        markSegments(hl.passage ?? '', tokens),
+        markSegments(asCard(hl).front ?? '', tokens),
+        `passage marks diverged for query ${JSON.stringify(query)}`
+      );
+      assert.deepEqual(
+        markSegments(hl.note ?? '', tokens),
+        markSegments(asCard(hl).back ?? '', tokens),
+        `note marks diverged for query ${JSON.stringify(query)}`
+      );
+    }
+  }
+});
+
+test('matched words are found as segments for highlighting', () => {
+  const segments = markSegments('The social contract binds all', tokenize('social contract'));
+  const hits = segments.filter((s) => s.hit).map((s) => s.text);
+  assert.deepEqual(hits, ['social', 'contract']);
+  assert.ok(segments.some((s) => !s.hit && s.text.length > 0));
 });

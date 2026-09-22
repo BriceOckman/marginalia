@@ -224,7 +224,7 @@ function renderHighlights(host, app, view, searchWasFocused = false) {
       readingName: reading.name,
     }))
   );
-  const { highlights, active } = filterHighlights(searchable, query);
+  const { highlights, tokens, active } = filterHighlights(searchable, query);
 
   const perReading = new Map();
   for (const entry of highlights) {
@@ -271,6 +271,9 @@ function renderHighlights(host, app, view, searchWasFocused = false) {
     );
 
     for (const { annotation } of entries.slice(0, 200)) {
+      // Matched words are wrapped in <mark> with the exact same markedText
+      // the notecard search uses; with no active search the tokens are empty
+      // and this renders plain text, as before.
       host.append(
         el(
           'div',
@@ -278,8 +281,8 @@ function renderHighlights(host, app, view, searchWasFocused = false) {
             class: 'anno',
             onclick: () => app.openReadingFromFolder(reading.id, annotation.id),
           },
-          el('p', { class: 'anno-quote is-clamped', text: truncate(annotation.selector?.exact ?? '', 400) }),
-          annotation.note ? el('div', { class: 'anno-note', text: truncate(annotation.note, 300) }) : null,
+          el('p', { class: 'anno-quote is-clamped' }, ...markedText(truncate(annotation.selector?.exact ?? '', 400), tokens)),
+          annotation.note ? el('div', { class: 'anno-note' }, ...markedText(truncate(annotation.note, 300), tokens)) : null,
           el(
             'div',
             { class: 'anno-meta' },
