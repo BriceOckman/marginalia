@@ -3327,17 +3327,6 @@ async function ask(question, conversation) {
   }
 }
 
-    upsertConversation(target.key, {
-      messages: [
-        ...priorMessages,
-        { role: 'assistant', content: result.text, via: result.via ?? 'document' },
-      ],
-    });
-  }
-  if (error && !cancelled) toast(error, 'error', 8000);
-  render();
-}
-
 /**
  * Paint the in-flight answer without a full render: rebuilding the whole Ask
  * panel per token would drop composer focus and scroll position. Token paints
