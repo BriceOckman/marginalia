@@ -11,6 +11,7 @@ import { summarizeNoteSheet } from '../store.js';
 import { createSheetEditor } from './sheeteditor.js';
 import { describeFolderPlan, groupUnitsBySections } from '../folderquiz.js';
 import { filterCards } from '../cardsearch.js';
+import { filterHighlights } from '../highlightsearch.js';
 import { searchBox, refocusSearch, markedText, kindChip, CARD_PAGE_SIZE } from './panels.js';
 
 function heading(text) {
@@ -168,6 +169,7 @@ function renderReadings(host, app, view) {
 
 function renderHighlights(host, app, view) {
   const filter = view.highlightFilter ?? 'all';
+  const query = view.highlightSearch ?? '';
 
   const chips = el('div', { class: 'folder-filters' });
   for (const [key, label] of [
@@ -194,21 +196,63 @@ function renderHighlights(host, app, view) {
     return annotation.tags?.includes(filter);
   };
 
-  let shown = 0;
+  // The Highlights tab mirrors the Cards tab's live search: every word has
+  // to appear in the passage, the note, or the reading's name. Entries keep
+  // their reading so the per-reading grouping below is preserved.
+  const searchable = view.aggregate.readings.flatMap((reading) =>
+    reading.annotations.filter(matches).map((annotation) => ({
+      annotation,
+      reading,
+      passage: annotation.selector?.exact ?? '',
+      note: annotation.note ?? '',
+      readingName: reading.name,
+    }))
+  );
+  const { highlights, active } = filterHighlights(searchable, query);
+
+  const perReading = new Map();
+  for (const entry of highlights) {
+    if (!perReading.has(entry.reading)) perReading.set(entry.reading, []);
+    perReading.get(entry.reading).push(entry);
+  }
+
+  host.dataset.searchFocused = String(document.activeElement?.classList.contains('card-search') ?? false);
+
+  host.append(
+    el(
+      'div',
+      { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;' },
+      el('span', {
+        style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
+        text: active
+          ? `${highlights.length} of ${searchable.length} match`
+          : `${searchable.length} highlights across ${perReading.size} readings`,
+      }),
+      searchBox(
+        query,
+        (value) => {
+          view.highlightSearch = value;
+          app.render();
+        },
+        { placeholder: 'Search highlights' }
+      )
+    )
+  );
+  refocusSearch(host);
+
   for (const reading of view.aggregate.readings) {
-    const highlights = reading.annotations.filter(matches);
-    if (highlights.length === 0) continue;
-    shown += highlights.length;
+    const entries = perReading.get(reading) ?? [];
+    if (entries.length === 0) continue;
 
     host.append(
       el(
         'div',
         { class: 'folder-group' },
-        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(highlights.length) }))
+        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(entries.length) }))
       )
     );
 
-    for (const annotation of highlights.slice(0, 200)) {
+    for (const { annotation } of entries.slice(0, 200)) {
       host.append(
         el(
           'div',
@@ -233,7 +277,13 @@ function renderHighlights(host, app, view) {
     }
   }
 
-  if (shown === 0) host.append(emptyState('Nothing matches', 'No highlights of that kind in this folder yet.'));
+  if (highlights.length === 0) {
+    host.append(
+      active
+        ? emptyState('No highlights match', `Nothing in any highlight contains “${query.trim()}”.`)
+        : emptyState('Nothing matches', 'No highlights of that kind in this folder yet.')
+    );
+  }
 }
 
 /* ------------------------------------------------------------------ */
