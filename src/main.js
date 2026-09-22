@@ -56,6 +56,7 @@ import {
 } from './chunks.js';
 import { describeRange, findPhrase, blankPageMarkers, offsetsToRange, rectsForRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
+import { ensureStreamBubble, paintStreamBubble } from './ui/streamrender.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
 import { wireReopenTab } from './ui/reopentab.js';
@@ -81,7 +82,7 @@ import { previewQuiz, scoreAttempt } from './quiz.js';
 import { planQuiz } from './quizplan.js';
 import { dedupAppend, summarizeFolderAdd, summarizeLibraryAdd } from './folderfiles.js';
 import { openSettings } from './ui/settings.js';
-import { el, toast, truncate, uid, openModal, relativeTime, debounce, renderMarkdown } from './util.js';
+import { el, toast, truncate, uid, openModal, relativeTime, debounce } from './util.js';
 
 const dom = {
   library: document.getElementById('library'),
@@ -3236,8 +3237,11 @@ function finishAskStream({ text = '', error = null, cancelled = false } = {}) {
 
 /**
  * Paint the in-flight answer without a full render: rebuilding the whole Ask
- * panel per token would drop composer focus and scroll position. The bubble
- * carries the same `msg assistant` classes, so text selection, the
+ * panel per token would drop composer focus and scroll position. Paragraphs
+ * settle one by one via paintStreamBubble (src/ui/streamrender.js) — each
+ * completed paragraph fades in once while the in-progress tail keeps
+ * streaming live — instead of the whole bubble being rebuilt per token. The
+ * bubble carries the same `msg assistant` classes, so text selection, the
  * create-notecard toolbar and quote/citation click handling all keep working
  * mid-stream. Follows the scroll only while the reader is already at the
  * bottom, so reading earlier messages is never yanked away.
@@ -3245,9 +3249,12 @@ function finishAskStream({ text = '', error = null, cancelled = false } = {}) {
 function paintStreamingAnswer() {
   const host = dom.panels.ask;
   if (!host) return;
-  const bubble = host.querySelector('.msg.assistant.is-streaming');
+  // On the first token the Thinking placeholder becomes the bubble; before
+  // PR #31's follow-up nothing ever did this swap, so the spinner spun until
+  // ask:done and the answer popped in whole.
+  const bubble = ensureStreamBubble(host);
   if (!bubble) return;
-  bubble.innerHTML = renderMarkdown(app.pending.chatText ?? '');
+  paintStreamBubble(bubble, app.pending.chatText ?? '');
   const nearBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 160;
   if (nearBottom) host.scrollTop = host.scrollHeight;
 }
