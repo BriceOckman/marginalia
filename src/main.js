@@ -266,6 +266,7 @@ async function boot() {
   // Live Ask answers stream token-by-token from the main process; the
   // handlers ignore events for streams that are no longer current.
   window.api.ai.onAskToken(onAskToken);
+  window.api.ai.onAskVia(onAskVia);
   window.api.ai.onAskDone(onAskDone);
   window.api.ai.onAskError(onAskError);
 }
@@ -3320,73 +3321,10 @@ async function ask(question, conversation) {
       return;
     }
     app.pending.askStreamId = id;
+    app.pending.askVia = 'document';
   } catch (err) {
     finishAskStream({ text: '', error: err?.message ?? String(err) });
   }
-}
-
-/**
- * Stop the live answer. Keeps whatever arrived so far as the message — the
- * main process also emits ask:done with cancelled: true, but the stream id no
- * longer matches, so that event is ignored and finalization happens once,
- * here.
- */
-app.stopAsk = async () => {
-  if (!app.pending.chat) return;
-  const id = app.pending.askStreamId;
-  app.pending.askStreamId = null;
-  if (id) {
-    try {
-      await window.api.ai.explainCancel(id);
-    } catch {
-      // The stream already ended on its own; nothing to stop.
-    }
-  }
-  finishAskStream({ text: app.pending.chatText ?? '', cancelled: true });
-};
-
-function onAskToken({ id, text }) {
-  if (!app.pending.chat || id !== app.pending.askStreamId) return;
-  app.pending.chatText = `${app.pending.chatText ?? ''}${text ?? ''}`;
-  paintStreamingAnswer();
-}
-
-function onAskDone({ id, text, cancelled }) {
-  if (!app.pending.chat || id !== app.pending.askStreamId) return;
-  finishAskStream({ text: text ?? app.pending.chatText ?? '', cancelled: !!cancelled });
-}
-
-function onAskError({ id, error, partial }) {
-  if (!app.pending.chat || id !== app.pending.askStreamId) return;
-  finishAskStream({ text: partial ?? app.pending.chatText ?? '', error });
-}
-
-/**
- * Settle a stream into the conversation and re-render once. The final render
- * runs the message through the same renderMarkdown path as before, so
- * citations ([p. N] / [§ "Title"]) and quote blocks get their links and
- * deep-link behavior exactly as with non-streamed answers. An empty answer
- * leaves no message behind, matching the old error path.
- */
-function finishAskStream({ text = '', error = null, cancelled = false } = {}) {
-  streamPainter.cancel(); // the full render below supersedes any pending frame
-  const key = app.pending.askConversationKey;
-  const priorMessages = app.pending.askPriorMessages ?? [];
-  const finalText = String(text ?? '');
-  app.pending.chat = false;
-  app.pending.chatText = '';
-  app.pending.askStreamId = null;
-  app.pending.askConversationKey = null;
-  app.pending.askPriorMessages = null;
-
-  const conversation = key ? getConversation(key) : null;
-  if (conversation && finalText.trim()) {
-    upsertConversation(key, {
-      messages: [...priorMessages, { role: 'assistant', content: finalText }],
-    });
-  }
-  if (error && !cancelled) toast(error, 'error', 8000);
-  render();
 }
 
 /**
@@ -3402,6 +3340,66 @@ function finishAskStream({ text = '', error = null, cancelled = false } = {}) {
  * the reader is already at the bottom, so reading earlier messages is never
  * yanked away.
  */
+function onAskToken({ id, text }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  app.pending.chatText = `${app.pending.chatText ?? ''}${text ?? ''}`;
+  paintStreamingAnswer();
+}
+
+function onAskVia({ id, via }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  app.pending.askVia = via ?? 'document';
+}
+
+function onAskDone({ id, text, cancelled, via }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  finishAskStream({
+    text: text ?? app.pending.chatText ?? '',
+    cancelled: !!cancelled,
+    via: via ?? app.pending.askVia ?? 'document',
+  });
+}
+
+function onAskError({ id, error, partial }) {
+  if (!app.pending.chat || id !== app.pending.askStreamId) return;
+  finishAskStream({
+    text: partial ?? app.pending.chatText ?? '',
+    error,
+    via: app.pending.askVia ?? 'document',
+  });
+}
+
+/**
+ * Settle a stream into the conversation and re-render once. The final render
+ * runs the message through the same renderMarkdown path as before, so
+ * citations ([p. N] / [§ "Title"]) and quote blocks get their links and
+ * deep-link behavior exactly as with non-streamed answers. An empty answer
+ * leaves no message behind, matching the old error path. The message keeps
+ * its `via` ('document' or 'web') so the web-backed fallback's notice
+ * renders for the saved answer.
+ */
+function finishAskStream({ text = '', error = null, cancelled = false, via = 'document' } = {}) {
+  streamPainter.cancel(); // the full render below supersedes any pending frame
+  const key = app.pending.askConversationKey;
+  const priorMessages = app.pending.askPriorMessages ?? [];
+  const finalText = String(text ?? '');
+  app.pending.chat = false;
+  app.pending.chatText = '';
+  app.pending.askStreamId = null;
+  app.pending.askConversationKey = null;
+  app.pending.askPriorMessages = null;
+  app.pending.askVia = null;
+
+  const conversation = key ? getConversation(key) : null;
+  if (conversation && finalText.trim()) {
+    upsertConversation(key, {
+      messages: [...priorMessages, { role: 'assistant', content: finalText, via }],
+    });
+  }
+  if (error && !cancelled) toast(error, 'error', 8000);
+  render();
+}
+
 const streamPainter = createStreamPainter();
 
 function paintStreamingAnswer() {

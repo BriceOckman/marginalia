@@ -7,11 +7,20 @@ import { parseQuizJson, shuffleChoices } from './quizjson.js';
 import { cleanCardBack, selfReferentialMatch, isSubstantive, isConcise } from './cardtext.js';
 import { parseGroupsJson, parseMergedCard } from './groupjson.js';
 import {
+  CANNOT_ANSWER_INSTRUCTION,
+  WEB_FALLBACK_SYSTEM,
+  extractCannotAnswer,
+  webSearchPlugin,
+  webSourceLinks,
+  appendSourcesSection,
+} from './websources.js';
+import {
   chatCompletion,
   streamChatCompletion,
   fetchModels,
   createGate,
   createPool,
+  ApiError,
   DEFAULT_TIMEOUT_MS,
 } from './openrouter.js';
 
@@ -194,6 +203,13 @@ const CITATION_RULES =
  *
  * The prompt construction lives in buildExplainMessages so the streaming twin
  * below asks with byte-identical messages.
+ *
+ * Automatic web fallback: the document-grounded answer is tried first, as
+ * today. If the model reports the text does not contain the answer (via the
+ * [[NOT_IN_TEXT]] marker) — or there was no context at all — a second call
+ * answers from the model's knowledge plus live web search, automatically and
+ * without a permission prompt. The result carries `via: 'web'` so the
+ * renderer can mark it as web-sourced.
  */
 function buildExplainMessages({ docTitle, passage, question, history = [], sourceLabel, settings }) {
   const messages = [];
@@ -229,6 +245,7 @@ function buildExplainMessages({ docTitle, passage, question, history = [], sourc
     system:
       READER_SYSTEM +
       CITATION_RULES +
+      CANNOT_ANSWER_INSTRUCTION +
       ' Explain at the level of a smart reader new to this subject. Lead with the direct ' +
       'answer, then unpack it. Keep it under roughly 300 words unless the question needs more.',
     messages,
@@ -236,29 +253,155 @@ function buildExplainMessages({ docTitle, passage, question, history = [], sourc
 }
 
 export async function explain({ docTitle, passage, question, history = [], sourceLabel }) {
+  const settings = getSettings();
   const { system, messages } = buildExplainMessages({
     docTitle,
     passage,
     question,
     history,
     sourceLabel,
-    settings: getSettings(),
+    settings,
   });
 
-  return chat({
-    system,
-    messages,
-    maxTokens: 1400,
-    label: 'explanation',
-  });
+  const hasContext = String(passage ?? '').trim().length > 0;
+
+  if (hasContext) {
+    const grounded = await chat({
+      system,
+      messages,
+      maxTokens: 1400,
+      label: 'explanation',
+    });
+    const missingNote = extractCannotAnswer(grounded.text);
+    if (missingNote === null) {
+      return { ...grounded, via: 'document' };
+    }
+    // The marker line never reaches the reader: the fallback below replaces
+    // the refusal. Keep its one-sentence note for the error path.
+    return explainFromWeb({ docTitle, messages, missingNote, settings });
+  }
+
+  // No retrievable context (e.g. an empty or unscanned page): skip the
+  // grounded call and go straight to the web-backed answer.
+  return explainFromWeb({ docTitle, messages, missingNote: null, settings });
+}
+
+/**
+ * Web-backed answer for a question the document could not answer. Uses the
+ * user's own model and OpenRouter API key with the web-search plugin — no new
+ * credentials — and appends a Sources list from the search annotations the
+ * model did not already link inline.
+ */
+async function explainFromWeb({ docTitle, messages, missingNote, settings }) {
+  let result;
+  try {
+    result = await chatCompletion({
+      apiKey: getApiKey(),
+      model: settings.model,
+      system: WEB_FALLBACK_SYSTEM,
+      messages,
+      maxTokens: 1400,
+      label: 'explanation (web fallback)',
+      reasoningEffort: settings.reasoningEffort ?? 'none',
+      timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
+      gate,
+      plugins: webSearchPlugin(5),
+    });
+  } catch (err) {
+    throw new ApiError(
+      `I couldn't find this in "${docTitle}"${missingNote ? ` — ${missingNote}` : ''}, ` +
+        `and the web lookup failed: ${err.message}`
+    );
+  }
+  const links = webSourceLinks(result.annotations, result.text);
+  return { ...result, text: appendSourcesSection(result.text, links), via: 'web' };
+}
+
+/**
+ * Streaming twin of the web-backed fallback: the same WEB_FALLBACK_SYSTEM
+ * prompt, asked over SSE with the web-search plugin. Yields `{ type: 'token',
+ * text }` per content delta and finally `{ type: 'done', text, model, usage,
+ * finishReason, reasoningTokens, via: 'web', annotations }` with the assembled
+ * answer plus its appended Sources section. The url_citation annotations are
+ * collected from the stream's deltas (and the terminal message) so the
+ * Sources list can be built without a second call.
+ */
+async function* explainWebStream({ docTitle, messages, missingNote, settings, signal = null, fetchImpl = fetch, sleepImpl }) {
+  const label = 'explanation (web fallback)';
+  let annotations = null;
+  let text = '';
+  try {
+    for await (const event of streamChatCompletion({
+      apiKey: getApiKey(),
+      model: settings.model,
+      system: WEB_FALLBACK_SYSTEM,
+      messages,
+      maxTokens: 1400,
+      label,
+      reasoningEffort: settings.reasoningEffort ?? 'none',
+      timeoutMs: settings.requestTimeoutMs || DEFAULT_TIMEOUT_MS,
+      gate,
+      plugins: webSearchPlugin(5),
+      fetchImpl,
+      ...(sleepImpl ? { sleepImpl } : {}),
+      signal,
+    })) {
+      if (event.type === 'token') {
+        text += event.text;
+        yield event;
+      } else if (event.type === 'done') {
+        if (event.annotations?.length) annotations = event.annotations;
+        const links = webSourceLinks(annotations, text);
+        yield {
+          ...event,
+          text: appendSourcesSection(text, links),
+          via: 'web',
+          annotations,
+        };
+      } else {
+        yield event;
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted || err?.name === 'AbortError') throw err;
+    throw new ApiError(
+      `I couldn't find this in "${docTitle}"${missingNote ? ` — ${missingNote}` : ''}, ` +
+        `and the web lookup failed: ${err.message}`
+    );
+  }
+}
+
+// The cannot-answer marker is emitted at the very start of the reply, so it
+// can be detected from the first bytes of the stream: once the buffered head
+// can no longer become the marker, the answer is genuinely grounded and the
+// buffer is flushed live. Buffering only the head keeps streaming immediate.
+const MARKER_HEAD_LEN = 64;
+
+function markerHeadStatus(head) {
+  const marker = '[[NOT_IN_TEXT]]';
+  const trimmed = head.replace(/^\s+/, '');
+  if (trimmed.length === 0) return 'undecided';
+  if (marker.startsWith(trimmed)) return 'undecided';
+  if (trimmed.startsWith(marker)) return 'marker';
+  return 'grounded';
 }
 
 /**
  * Streaming twin of explain: the same prompt, asked over SSE. An async
  * generator yielding `{ type: 'token', text }` per content delta and finally
- * `{ type: 'done', text, model, usage, finishReason, reasoningTokens }`.
+ * `{ type: 'done', text, model, usage, finishReason, reasoningTokens, via }`.
  * `signal` (an AbortController's signal) cancels mid-stream. Electron-free
  * apart from settings/fetch; pass `fetchImpl` in tests.
+ *
+ * Web fallback: the grounded stream carries CANNOT_ANSWER_INSTRUCTION, so a
+ * reply that starts with the [[NOT_IN_TEXT]] marker means the document did
+ * not contain the answer. The marker is detected from the buffered head of
+ * the stream — before any of it is yielded — so the refusal never reaches
+ * the reader: the stream transparently switches to the web-backed answer
+ * (with its appended Sources section), exactly as the non-streaming explain
+ * does. With no context at all, the web-backed stream runs directly.
+ * The terminal `done` event carries `via: 'document'` or `via: 'web'` so
+ * the renderer can mark web-sourced answers.
  */
 export async function* explainStream({
   docTitle,
@@ -280,7 +423,15 @@ export async function* explainStream({
     settings,
   });
 
-  yield* streamChatCompletion({
+  const hasContext = String(passage ?? '').trim().length > 0;
+  if (!hasContext) {
+    // No retrievable context (e.g. an empty or unscanned page): skip the
+    // grounded call and stream the web-backed answer directly.
+    yield* explainWebStream({ docTitle, messages, missingNote: null, settings, signal, fetchImpl, sleepImpl });
+    return;
+  }
+
+  const streamArgs = {
     apiKey: getApiKey(),
     model: settings.model,
     system,
@@ -293,7 +444,60 @@ export async function* explainStream({
     fetchImpl,
     ...(sleepImpl ? { sleepImpl } : {}),
     signal,
-  });
+  };
+
+  // Buffer the head of the grounded stream until the cannot-answer marker
+  // can be confirmed or ruled out. The marker is emitted first, so the
+  // decision lands within the first bytes and genuine answers still stream
+  // live; only the tiny head is ever delayed.
+  let head = '';
+  let decided = false;
+  let doneEvent = null;
+
+  for await (const event of streamChatCompletion(streamArgs)) {
+    if (event.type === 'token' && !decided) {
+      head += event.text;
+      const status = markerHeadStatus(head.slice(0, MARKER_HEAD_LEN));
+      if (status === 'marker') {
+        // The document did not contain the answer: drop the buffered head
+        // (the marker line never reaches the reader) and stream the
+        // web-backed answer instead. The via event lets the renderer mark
+        // the answer as web-sourced even if the stream is cancelled.
+        const missingNote = extractCannotAnswer(head) ?? '';
+        yield { type: 'via', via: 'web' };
+        yield* explainWebStream({ docTitle, messages, missingNote, settings, signal, fetchImpl, sleepImpl });
+        return;
+      }
+      if (status === 'grounded' || head.length >= MARKER_HEAD_LEN) {
+        decided = true;
+        yield { type: 'token', text: head };
+        head = '';
+      }
+      continue;
+    }
+    if (event.type === 'token') {
+      yield event;
+      continue;
+    }
+    if (event.type === 'done') {
+      doneEvent = event;
+      continue;
+    }
+    yield event;
+  }
+
+  // The stream ended while still undecided (a very short reply): decide on
+  // the full head.
+  if (!decided) {
+    if (markerHeadStatus(head.slice(0, MARKER_HEAD_LEN)) === 'marker') {
+      const missingNote = extractCannotAnswer(head) ?? '';
+      yield { type: 'via', via: 'web' };
+      yield* explainWebStream({ docTitle, messages, missingNote, settings, signal, fetchImpl, sleepImpl });
+      return;
+    }
+    if (head) yield { type: 'token', text: head };
+  }
+  if (doneEvent) yield { ...doneEvent, via: 'document' };
 }
 
 /**

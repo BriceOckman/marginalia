@@ -1938,6 +1938,36 @@ button.tag {
   text-decoration: underline;
 }
 
+/* Web sources from the Ask fallback: visually distinct from document
+   citations ([p. N] / [§ "…"]) — underlined with an outbound arrow, in the
+   dimmer text colour rather than the accent. Opens in the real browser. */
+.msg.assistant a.web-src {
+  color: var(--text-dim);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.msg.assistant a.web-src:hover {
+  color: var(--text);
+  text-decoration-style: solid;
+}
+
+.msg.assistant a.web-src::after {
+  content: '↗';
+  font-size: 0.85em;
+  margin-left: 1px;
+}
+
+/* Notice above an Ask answer that came from the web fallback rather than the
+   document. */
+.msg-web-note {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin: 0 0 6px;
+}
+
 /* Quoted passages in AI answers: click to jump to the source text. */
 .msg.assistant blockquote.quote {
   margin: 8px 0;

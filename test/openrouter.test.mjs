@@ -238,3 +238,47 @@ test('backoff grows and is capped', () => {
   assert.ok(backoff(2) < backoff(3));
   assert.ok(backoff(99) <= 20000);
 });
+
+/* ---------------- web-search plugin ---------------- */
+
+test('plugins are sent as a top-level body field when provided', async () => {
+  const { fetchImpl, calls } = fakeOpenRouter([answer('hello')]);
+  await chatCompletion({ ...base, fetchImpl, plugins: [{ id: 'web', max_results: 5 }] });
+  assert.deepEqual(calls[0].plugins, [{ id: 'web', max_results: 5 }]);
+});
+
+test('no plugins field is sent by default', async () => {
+  const { fetchImpl, calls } = fakeOpenRouter([answer('hello')]);
+  await chatCompletion({ ...base, fetchImpl });
+  assert.equal('plugins' in calls[0], false);
+});
+
+test('the budget retry keeps the plugins on the second attempt', async () => {
+  const exhausted = {
+    model: 'test/model',
+    choices: [{ message: { content: '' }, finish_reason: 'length' }],
+  };
+  const { fetchImpl, calls } = fakeOpenRouter([exhausted, answer('ok')]);
+  await chatCompletion({ ...base, maxTokens: 3000, fetchImpl, plugins: [{ id: 'web' }] });
+  assert.deepEqual(calls[1].plugins, [{ id: 'web' }]);
+});
+
+test('url_citation annotations are returned for the caller to link', async () => {
+  const annotations = [
+    { type: 'url_citation', url_citation: { url: 'https://example.com/a', title: 'Example A' } },
+  ];
+  const { fetchImpl } = fakeOpenRouter([
+    {
+      model: 'test/model',
+      choices: [{ message: { content: 'see [Example](https://example.com/a)', annotations }, finish_reason: 'stop' }],
+    },
+  ]);
+  const result = await chatCompletion({ ...base, fetchImpl });
+  assert.deepEqual(result.annotations, annotations);
+});
+
+test('annotations are null when the response carries none', async () => {
+  const { fetchImpl } = fakeOpenRouter([answer('plain')]);
+  const result = await chatCompletion({ ...base, fetchImpl });
+  assert.equal(result.annotations, null);
+});

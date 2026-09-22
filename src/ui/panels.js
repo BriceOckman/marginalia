@@ -1465,11 +1465,22 @@ export function renderAsk(host, app) {
 
   const thread = el('div', { class: 'chat-scroll' });
   for (const message of conversation.messages) {
-    thread.append(
-      message.role === 'user'
-        ? el('div', { class: 'msg user', text: message.content })
-        : el('div', { class: 'msg assistant', html: renderMarkdown(message.content) })
-    );
+    if (message.role === 'user') {
+      thread.append(el('div', { class: 'msg user', text: message.content }));
+      continue;
+    }
+    // Answers that came from the web-backed fallback (the document did not
+    // contain the answer) are marked, so the reader never mistakes a web
+    // answer for a document-grounded one.
+    if (message.via === 'web') {
+      thread.append(
+        el('div', {
+          class: 'msg-web-note',
+          text: 'Not in this document — answered from the web.',
+        })
+      );
+    }
+    thread.append(el('div', { class: 'msg assistant', html: renderMarkdown(message.content) }));
   }
   // A live answer streams into its own bubble: tokens paint in place via
   // paintStreamingAnswer (src/main.js), and the final render runs the

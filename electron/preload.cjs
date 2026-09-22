@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('api', {
     explainStream: (payload) => call('ai:explainStart', payload),
     explainCancel: (id) => call('ai:explainCancel', id),
     onAskToken: (cb) => subscribe('ask:token', cb),
+    onAskVia: (cb) => subscribe('ask:via', cb),
     onAskDone: (cb) => subscribe('ask:done', cb),
     onAskError: (cb) => subscribe('ask:error', cb),
   },

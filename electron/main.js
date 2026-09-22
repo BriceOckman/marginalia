@@ -266,17 +266,22 @@ function startAskStream(payload) {
   (async () => {
     let partial = '';
     try {
+      let via = 'document';
       for await (const event of explainStream({ ...payload, signal: controller.signal })) {
         if (event.type === 'token') {
           partial += event.text;
           emitToRenderer('ask:token', { id, text: event.text });
+        } else if (event.type === 'via') {
+          via = event.via;
+          emitToRenderer('ask:via', { id, via });
         } else if (event.type === 'done') {
-          emitToRenderer('ask:done', { id, text: event.text, model: event.model, cancelled: false });
+          via = event.via ?? via;
+          emitToRenderer('ask:done', { id, text: event.text, model: event.model, cancelled: false, via });
         }
       }
     } catch (err) {
       if (controller.signal.aborted) {
-        emitToRenderer('ask:done', { id, text: partial, cancelled: true });
+        emitToRenderer('ask:done', { id, text: partial, cancelled: true, via });
       } else {
         emitToRenderer('ask:error', { id, error: err?.message ?? String(err), partial });
       }
