@@ -11,6 +11,7 @@ import { summarizeNoteSheet } from '../store.js';
 import { createSheetEditor } from './sheeteditor.js';
 import { describeFolderPlan, groupUnitsBySections } from '../folderquiz.js';
 import { filterCards } from '../cardsearch.js';
+import { filterHighlights } from '../highlightsearch.js';
 import { searchBox, refocusSearch, markedText, kindChip, CARD_PAGE_SIZE } from './panels.js';
 
 function heading(text) {
@@ -19,6 +20,15 @@ function heading(text) {
       'font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint);font-weight:700;margin:0 0 10px;',
     text,
   });
+}
+
+/**
+ * Whether the folder screen's search box currently holds focus. Read this
+ * before renderFolder rebuilds the screen: after replaceChildren the focused
+ * input is gone and the answer is always false. Pure; unit-tested.
+ */
+export function folderSearchFocused(host) {
+  return host.contains(document.activeElement) && !!document.activeElement?.classList?.contains('card-search');
 }
 
 function emptyState(title, body) {
@@ -32,6 +42,12 @@ export function renderFolder(host, app) {
   // anything else must not rebuild it from under the caret.
   const active = document.activeElement;
   if (active?.classList?.contains('sheet-doc') && host.contains(active)) return;
+
+  // The screen is rebuilt from scratch below, which drops the focused search
+  // box before the tab renderers run — so capture focus now, the way the
+  // reading-level panels do before their own replaceChildren. Otherwise the
+  // first search-applying render would steal the caret mid-typing.
+  const searchWasFocused = folderSearchFocused(host);
 
   host.replaceChildren();
 
@@ -103,9 +119,9 @@ export function renderFolder(host, app) {
   }
 
   if (view.tab === 'readings') renderReadings(body, app, view);
-  else if (view.tab === 'highlights') renderHighlights(body, app, view);
+  else if (view.tab === 'highlights') renderHighlights(body, app, view, searchWasFocused);
   else if (view.tab === 'notes') renderNoteSheets(body, app, view);
-  else if (view.tab === 'cards') renderCards(body, app, view);
+  else if (view.tab === 'cards') renderCards(body, app, view, searchWasFocused);
   else renderQuiz(body, app, view);
 }
 
@@ -166,8 +182,9 @@ function renderReadings(host, app, view) {
 /* Highlights (annotations)                                              */
 /* ------------------------------------------------------------------ */
 
-function renderHighlights(host, app, view) {
+function renderHighlights(host, app, view, searchWasFocused = false) {
   const filter = view.highlightFilter ?? 'all';
+  const query = view.highlightSearch ?? '';
 
   const chips = el('div', { class: 'folder-filters' });
   for (const [key, label] of [
@@ -194,21 +211,69 @@ function renderHighlights(host, app, view) {
     return annotation.tags?.includes(filter);
   };
 
-  let shown = 0;
+  // The Highlights tab mirrors the Cards tab's search exactly (only the
+  // label differs): every word has to appear in the passage, the note,
+  // or the reading's name. Entries keep their reading so the per-reading
+  // grouping below is preserved.
+  const searchable = view.aggregate.readings.flatMap((reading) =>
+    reading.annotations.filter(matches).map((annotation) => ({
+      annotation,
+      reading,
+      passage: annotation.selector?.exact ?? '',
+      note: annotation.note ?? '',
+      readingName: reading.name,
+    }))
+  );
+  const { highlights, tokens, active } = filterHighlights(searchable, query);
+
+  const perReading = new Map();
+  for (const entry of highlights) {
+    if (!perReading.has(entry.reading)) perReading.set(entry.reading, []);
+    perReading.get(entry.reading).push(entry);
+  }
+
+  host.dataset.searchFocused = String(searchWasFocused);
+
+  host.append(
+    el(
+      'div',
+      { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;' },
+      el('span', {
+        style: 'font-size:12px;color:var(--text-dim);white-space:nowrap;',
+        text: active
+          ? `${highlights.length} of ${searchable.length} match`
+          : `${searchable.length} highlights across ${perReading.size} readings`,
+      }),
+      searchBox(
+        query,
+        (value) => {
+          view.highlightSearch = value;
+          app.render();
+        },
+        // Same mechanics as the notecard search: debounced live filtering.
+        // Only the label differs.
+        { placeholder: 'Search highlights' }
+      )
+    )
+  );
+  refocusSearch(host);
+
   for (const reading of view.aggregate.readings) {
-    const highlights = reading.annotations.filter(matches);
-    if (highlights.length === 0) continue;
-    shown += highlights.length;
+    const entries = perReading.get(reading) ?? [];
+    if (entries.length === 0) continue;
 
     host.append(
       el(
         'div',
         { class: 'folder-group' },
-        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(highlights.length) }))
+        el('div', { class: 'folder-group-head' }, reading.name, el('span', { class: 'count', text: String(entries.length) }))
       )
     );
 
-    for (const annotation of highlights.slice(0, 200)) {
+    for (const { annotation } of entries.slice(0, 200)) {
+      // Matched words are wrapped in <mark> with the exact same markedText
+      // the notecard search uses; with no active search the tokens are empty
+      // and this renders plain text, as before.
       host.append(
         el(
           'div',
@@ -216,8 +281,8 @@ function renderHighlights(host, app, view) {
             class: 'anno',
             onclick: () => app.openReadingFromFolder(reading.id, annotation.id),
           },
-          el('p', { class: 'anno-quote is-clamped', text: truncate(annotation.selector?.exact ?? '', 400) }),
-          annotation.note ? el('div', { class: 'anno-note', text: truncate(annotation.note, 300) }) : null,
+          el('p', { class: 'anno-quote is-clamped' }, ...markedText(truncate(annotation.selector?.exact ?? '', 400), tokens)),
+          annotation.note ? el('div', { class: 'anno-note' }, ...markedText(truncate(annotation.note, 300), tokens)) : null,
           el(
             'div',
             { class: 'anno-meta' },
@@ -233,7 +298,13 @@ function renderHighlights(host, app, view) {
     }
   }
 
-  if (shown === 0) host.append(emptyState('Nothing matches', 'No highlights of that kind in this folder yet.'));
+  if (highlights.length === 0) {
+    host.append(
+      active
+        ? emptyState('No highlights match', `Nothing in any highlight contains “${query.trim()}”.`)
+        : emptyState('Nothing matches', 'No highlights of that kind in this folder yet.')
+    );
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -335,7 +406,7 @@ function folderSheet(app, view) {
 /* Flashcards                                                          */
 /* ------------------------------------------------------------------ */
 
-function renderCards(host, app, view) {
+function renderCards(host, app, view, searchWasFocused = false) {
   const deck = view.deck ?? { cards: [], builtAt: null, stats: null };
   const consolidating = view.consolidating;
   const query = view.cardSearch ?? '';
@@ -348,7 +419,7 @@ function renderCards(host, app, view) {
   const source = deck.cards.length ? deck.cards : readingCards;
   const { cards, tokens, active } = filterCards(source, query);
 
-  host.dataset.searchFocused = String(document.activeElement?.classList.contains('card-search') ?? false);
+  host.dataset.searchFocused = String(searchWasFocused);
 
   host.append(
     el(
