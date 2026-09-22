@@ -189,7 +189,7 @@ const app = {
   retakeFolderQuiz,
   remakeFolderQuiz,
   removeFolderQuiz,
-  openReadingQuiz,
+  takeReadingQuizInline,
   remakeReadingQuiz,
   removeReadingQuiz,
   openFolderQuizCoverage,
@@ -1747,11 +1747,67 @@ async function loadFolderReadingQuizzes() {
   }
 }
 
-/** Open a reading and start (or resume) one of its quizzes there. */
-async function openReadingQuiz(readingId, quizId, resume = false) {
-  await openReadingFromFolder(readingId);
-  if (resume) app.resumeQuiz(quizId);
-  else app.retakeQuiz(quizId);
+/**
+ * Apply a mutation to one of a folder reading's quizzes in its sidecar.
+ * The write is serialized with the other closed-reading writes, then the
+ * same mutation is mirrored onto the folder's cached copy so the Quiz
+ * tab's answered/best counts stay fresh without a reload. Fires and
+ * forgets safely from answer handlers; awaits cleanly when the caller
+ * needs the write finished first.
+ */
+async function writeReadingQuizInline(readingId, quizId, mutate) {
+  try {
+    await chainSidecarWrite(readingId, async () => {
+      const sidecar = await window.api.readSidecar(readingId);
+      const quiz = (sidecar.quizzes ?? []).find((item) => item.id === quizId);
+      if (!quiz) return;
+      mutate(quiz);
+      await window.api.writeSidecar(readingId, sidecar);
+    });
+  } catch (err) {
+    console.error('[quiz] could not save quiz progress:', err);
+    toast(`Could not save your quiz progress: ${err.message}`, 'error', 6000);
+    return;
+  }
+  const entry = (app.folderView?.readingQuizzes ?? []).find(
+    (item) => item.readingId === readingId && item.quiz.id === quizId
+  );
+  if (entry) mutate(entry.quiz);
+}
+
+/** Take (or resume) one of a folder reading's quizzes without leaving the
+ * folder view: the shared quiz runner renders in the folder's Quiz tab,
+ * pointed at the quiz loaded from the reading's sidecar. Progress and
+ * attempts keep going back to that sidecar, so the reading's own Quiz tab
+ * sees the same state. */
+async function takeReadingQuizInline(readingId, quizId, resume = false) {
+  const view = app.folderView;
+  if (!view?.aggregate) return;
+  // The list loads lazily (and may still be loading when a card is clicked),
+  // so make sure the cache is populated before looking the quiz up. A
+  // concurrent second load just re-reads the same sidecars.
+  if (!view.readingQuizzes) {
+    await loadFolderReadingQuizzes();
+  }
+  const entry = (app.folderView?.readingQuizzes ?? []).find(
+    (item) => item.readingId === readingId && item.quiz.id === quizId
+  );
+  if (!entry) {
+    toast('That quiz is no longer in this folder.', 'error', 5000);
+    return;
+  }
+  const progress = resume ? entry.quiz.inProgress : null;
+  view.tab = 'quiz';
+  view.quizState = {
+    mode: 'taking',
+    kind: 'reading',
+    readingId,
+    readingName: entry.readingName,
+    quizId,
+    index: progress?.index ?? 0,
+    answers: { ...(progress?.answers ?? {}) },
+  };
+  render();
 }
 
 /** Popup: what a folder quiz was generated from, per reading. */
@@ -1909,6 +1965,8 @@ async function remakeReadingQuiz(readingId, quizId) {
 /** The folder quiz reuses the document quiz's taking/review screens. */
 function renderFolderQuizRunner(view) {
   const state_ = view.quizState;
+  if (state_.kind === 'reading') return renderReadingQuizInlineRunner(view, state_);
+
   const quiz = (view.quizzes ?? []).find((item) => item.id === state_.quizId);
   if (!quiz) {
     view.quizState = { mode: 'setup' };
@@ -1942,6 +2000,101 @@ function renderFolderQuizRunner(view) {
     },
     onShowSource: async (question) => {
       await openReadingFromFolder(question.readingId, (question.sourceIds ?? [])[0]);
+    },
+  });
+}
+
+/**
+ * A quiz that belongs to one of the folder's readings, taken inside the
+ * folder view: the same taking/review screens as the document quiz,
+ * pointed at the quiz loaded from the reading's sidecar. Every answer
+ * persists to that sidecar; finishing records the attempt there and
+ * clears the saved progress.
+ */
+function renderReadingQuizInlineRunner(view, state_) {
+  const entry = (view.readingQuizzes ?? []).find(
+    (item) => item.readingId === state_.readingId && item.quiz.id === state_.quizId
+  );
+  if (!entry) {
+    view.quizState = { mode: 'setup' };
+    return el('div', {});
+  }
+  const { readingId, readingName, quiz } = entry;
+
+  const saveInlineProgress = () => {
+    // Fire and forget: writes serialize on the reading's chain (so answers
+    // can't reorder), and the folder's cached copy is refreshed as each
+    // write lands.
+    writeReadingQuizInline(readingId, quiz.id, (stored) => {
+      stored.inProgress = {
+        index: state_.index ?? 0,
+        answers: { ...(state_.answers ?? {}) },
+        updatedAt: new Date().toISOString(),
+      };
+    }).catch(() => {});
+  };
+
+  return renderQuizRunner(quiz, state_, {
+    onChoose: (questionId, index) => {
+      state_.answers[questionId] = index;
+      saveInlineProgress();
+      render();
+    },
+    onIndex: (index) => {
+      state_.index = index;
+      saveInlineProgress();
+      render();
+    },
+    onFinish: async () => {
+      const attempt = scoreAttempt(quiz, state_.answers);
+      await writeReadingQuizInline(readingId, quiz.id, (stored) => {
+        stored.attempts = [...(stored.attempts ?? []), attempt];
+        delete stored.inProgress;
+      });
+      view.quizState = { mode: 'results', kind: 'reading', readingId, readingName, quizId: quiz.id, attempt };
+      render();
+    },
+    onLeave: () => {
+      view.quizState = { mode: 'setup' };
+      render();
+    },
+    onRetake: async () => {
+      await writeReadingQuizInline(readingId, quiz.id, (stored) => {
+        delete stored.inProgress;
+      });
+      view.quizState = {
+        mode: 'taking',
+        kind: 'reading',
+        readingId,
+        readingName,
+        quizId: quiz.id,
+        index: 0,
+        answers: {},
+      };
+      render();
+    },
+    onNew: () => {
+      view.quizState = { mode: 'setup' };
+      render();
+    },
+    onShowSource: async (question) => {
+      // Reading quizzes' questions carry no readingId (folder quizzes do),
+      // so the reading is the one this quiz was taken from.
+      const sourceId = (question.sourceIds ?? [])[0];
+      if (sourceId) {
+        try {
+          const sidecar = await window.api.readSidecar(readingId);
+          const exists = (sidecar.annotations ?? []).some((note) => note.id === sourceId);
+          if (!exists) {
+            toast('The notes behind this question are no longer in the document.', 'error', 5000);
+            return;
+          }
+        } catch {
+          // An unreadable sidecar shouldn't block the attempt; the reader
+          // will report if it can't find the note.
+        }
+      }
+      await openReadingFromFolder(readingId, sourceId);
     },
   });
 }

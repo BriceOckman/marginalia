@@ -1067,7 +1067,7 @@ function renderFolderQuizHistory(app, view) {
         'div',
         {
           class: 'anno quiz-card',
-          onclick: () => app.openReadingQuiz(readingId, quiz.id, Boolean(progress)),
+          onclick: () => app.takeReadingQuizInline(readingId, quiz.id, Boolean(progress)),
         },
         el(
           'p',
@@ -1109,7 +1109,7 @@ function renderFolderQuizHistory(app, view) {
               disabled: remaking,
               onclick: (event) => {
                 event.stopPropagation();
-                if (progress) app.openReadingQuiz(readingId, quiz.id, true);
+                if (progress) app.takeReadingQuizInline(readingId, quiz.id, true);
                 else app.remakeReadingQuiz(readingId, quiz.id);
               },
             });
