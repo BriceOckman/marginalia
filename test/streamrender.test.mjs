@@ -6,6 +6,7 @@ import {
   splitStreamBlocks,
   paintStreamBubble,
   ensureStreamBubble,
+  createStreamPainter,
 } from '../src/ui/streamrender.js';
 
 /* Minimal fake DOM: elements with classList, innerHTML, and child ops. */
@@ -164,14 +165,14 @@ test('settled paragraphs are never re-rendered by later tokens', () => {
   assert.equal(tailOf(bubble).innerHTML, '<p>Two!!</p>');
 });
 
-test('blocks that render to nothing are skipped but counted as settled', () => {
+test('blocks that render to nothing are skipped but still consumed', () => {
   const { bubble } = liveBubble();
   paintStreamBubble(bubble, 'First\n\n---\n\nSecond', fakeDoc);
   const blocks = settledBlocks(bubble);
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0].innerHTML, '<p>First</p>');
   assert.equal(tailOf(bubble).innerHTML, '<p>Second</p>');
-  assert.equal(bubble._stream.settled, 2);
+  assert.equal(bubble._stream.consumed, 'First\n\n---\n\n');
 });
 
 test('a mid-stream panel re-render settles quietly without replaying fades', () => {
@@ -222,7 +223,7 @@ test('ensureStreamBubble takes over the Thinking placeholder on first token', ()
   assert.equal(bubble, placeholder);
   assert.ok(bubble.classList.contains('is-streaming'));
   assert.equal(bubble.innerHTML, '');
-  assert.deepEqual(bubble._stream, { settled: 0, tail: null, quiet: false });
+  assert.deepEqual(bubble._stream, { consumed: '', tail: null, quiet: false });
 });
 
 test('ensureStreamBubble returns null with no stream visible', () => {
@@ -235,4 +236,102 @@ test('styles.css carries the paragraph fade and honors reduced motion', () => {
   assert.ok(css.includes('@keyframes stream-block-in'));
   assert.ok(css.includes('.stream-block.stream-in'));
   assert.ok(css.includes('prefers-reduced-motion'));
+});
+
+test('the fade is opacity-only so settling never shifts layout', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const keyframes = css.match(/@keyframes stream-block-in\s*\{[^}]*\}/s);
+  assert.ok(keyframes, 'stream-block-in keyframes exist');
+  assert.ok(!/transform/.test(keyframes[0]), 'no transform in the fade');
+  assert.ok(/opacity/.test(keyframes[0]), 'fade uses opacity');
+});
+
+test('only the new remainder is scanned: consumed tracks the settled prefix', () => {
+  const { bubble } = liveBubble();
+  paintStreamBubble(bubble, 'One\n\nTwo', fakeDoc);
+  assert.equal(bubble._stream.consumed, 'One\n\n');
+  paintStreamBubble(bubble, 'One\n\nTwo\n\nThree', fakeDoc);
+  assert.equal(bubble._stream.consumed, 'One\n\nTwo\n\n');
+  assert.equal(settledBlocks(bubble).length, 2);
+  assert.equal(tailOf(bubble).innerHTML, '<p>Three</p>');
+});
+
+test('replaced text rebuilds quietly instead of duplicating paragraphs', () => {
+  const { bubble } = liveBubble();
+  paintStreamBubble(bubble, 'aaa\n\nbbb', fakeDoc);
+  assert.equal(settledBlocks(bubble).length, 1);
+  paintStreamBubble(bubble, 'zzz', fakeDoc); // not an append of the old text
+  assert.equal(settledBlocks(bubble).length, 0);
+  assert.equal(tailOf(bubble).innerHTML, '<p>zzz</p>');
+  assert.equal(bubble._stream.consumed, '');
+});
+
+/** Fake animation-frame scheduler for painter tests. */
+function makeScheduler() {
+  const pending = [];
+  return {
+    scheduler: {
+      request: (cb) => {
+        pending.push(cb);
+        return pending.length; // fake frame id
+      },
+      cancel: (id) => {
+        const i = pending.findIndex((_, idx) => idx + 1 === id);
+        if (i !== -1) pending.splice(i, 1);
+      },
+    },
+    runAll() {
+      while (pending.length) pending.shift()();
+    },
+    pendingCount() {
+      return pending.length;
+    },
+  };
+}
+
+test('createStreamPainter coalesces many token schedules into one frame', () => {
+  const { scheduler, runAll, pendingCount } = makeScheduler();
+  const painter = createStreamPainter(scheduler);
+  const { bubble } = liveBubble();
+  painter.schedule(bubble, 'a', fakeDoc);
+  painter.schedule(bubble, 'ab', fakeDoc);
+  painter.schedule(bubble, 'abc', fakeDoc);
+  assert.equal(pendingCount(), 1);
+  runAll();
+  assert.equal(tailOf(bubble).innerHTML, '<p>abc</p>');
+  assert.equal(pendingCount(), 0);
+});
+
+test('createStreamPainter.flush paints the latest text immediately', () => {
+  const { scheduler, pendingCount } = makeScheduler();
+  const painter = createStreamPainter(scheduler);
+  const { bubble } = liveBubble();
+  painter.schedule(bubble, 'a', fakeDoc);
+  painter.schedule(bubble, 'ab', fakeDoc);
+  painter.flush();
+  assert.equal(tailOf(bubble).innerHTML, '<p>ab</p>');
+  assert.equal(pendingCount(), 0);
+});
+
+test('createStreamPainter.cancel drops the pending paint', () => {
+  const { scheduler, runAll, pendingCount } = makeScheduler();
+  const painter = createStreamPainter(scheduler);
+  const { bubble } = liveBubble();
+  painter.schedule(bubble, 'a', fakeDoc);
+  painter.cancel();
+  assert.equal(pendingCount(), 0);
+  runAll();
+  assert.equal(bubble.children.length, 0);
+});
+
+test('createStreamPainter schedules again after a frame ran', () => {
+  const { scheduler, runAll, pendingCount } = makeScheduler();
+  const painter = createStreamPainter(scheduler);
+  const { bubble } = liveBubble();
+  painter.schedule(bubble, 'a', fakeDoc);
+  runAll();
+  painter.schedule(bubble, 'ab', fakeDoc);
+  assert.equal(pendingCount(), 1);
+  runAll();
+  assert.equal(tailOf(bubble).innerHTML, '<p>ab</p>');
 });

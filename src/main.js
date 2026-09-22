@@ -56,7 +56,7 @@ import {
 } from './chunks.js';
 import { describeRange, findPhrase, blankPageMarkers, offsetsToRange, rectsForRange } from './anchor/text.js';
 import { renderHighlights, renderCards, renderSummary, renderAsk } from './ui/panels.js';
-import { ensureStreamBubble, paintStreamBubble } from './ui/streamrender.js';
+import { ensureStreamBubble, createStreamPainter } from './ui/streamrender.js';
 import { renderNoteSheet, noteSheetFollowScroll, insertSelectionAsQuote } from './ui/sheet.js';
 import { createPaneResizer } from './ui/resize.js';
 import { wireReopenTab } from './ui/reopentab.js';
@@ -3216,6 +3216,7 @@ function onAskError({ id, error, partial }) {
  * leaves no message behind, matching the old error path.
  */
 function finishAskStream({ text = '', error = null, cancelled = false } = {}) {
+  streamPainter.cancel(); // the full render below supersedes any pending frame
   const key = app.pending.askConversationKey;
   const priorMessages = app.pending.askPriorMessages ?? [];
   const finalText = String(text ?? '');
@@ -3237,15 +3238,19 @@ function finishAskStream({ text = '', error = null, cancelled = false } = {}) {
 
 /**
  * Paint the in-flight answer without a full render: rebuilding the whole Ask
- * panel per token would drop composer focus and scroll position. Paragraphs
- * settle one by one via paintStreamBubble (src/ui/streamrender.js) — each
- * completed paragraph fades in once while the in-progress tail keeps
- * streaming live — instead of the whole bubble being rebuilt per token. The
- * bubble carries the same `msg assistant` classes, so text selection, the
- * create-notecard toolbar and quote/citation click handling all keep working
- * mid-stream. Follows the scroll only while the reader is already at the
- * bottom, so reading earlier messages is never yanked away.
+ * panel per token would drop composer focus and scroll position. Token paints
+ * are coalesced to one per animation frame (streamPainter) with the latest
+ * text, and paragraphs settle one by one via paintStreamBubble
+ * (src/ui/streamrender.js) — each completed paragraph fades in once while
+ * the in-progress tail keeps streaming live — instead of the whole bubble
+ * being rebuilt per token. The bubble carries the same `msg assistant`
+ * classes, so text selection, the create-notecard toolbar and quote/citation
+ * click handling all keep working mid-stream. Follows the scroll only while
+ * the reader is already at the bottom, so reading earlier messages is never
+ * yanked away.
  */
+const streamPainter = createStreamPainter();
+
 function paintStreamingAnswer() {
   const host = dom.panels.ask;
   if (!host) return;
@@ -3254,7 +3259,7 @@ function paintStreamingAnswer() {
   // ask:done and the answer popped in whole.
   const bubble = ensureStreamBubble(host);
   if (!bubble) return;
-  paintStreamBubble(bubble, app.pending.chatText ?? '');
+  streamPainter.schedule(bubble, app.pending.chatText ?? '');
   const nearBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 160;
   if (nearBottom) host.scrollTop = host.scrollHeight;
 }
