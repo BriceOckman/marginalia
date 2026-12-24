@@ -1517,7 +1517,6 @@ async function runExportFolderDeck(selectedIds) {
       cards,
     });
     toast(`Exported ${result.exported} cards to “${result.deck}”.`, 'info', 6000);
-    window.api.showItemInFolder(result.path);
   } catch (err) {
     toast(err.message, 'error', 8000);
   }
@@ -4188,7 +4187,6 @@ async function exportAnki() {
     });
     const skipped = result.skipped.length ? `, ${result.skipped.length} skipped (no front)` : '';
     toast(`Exported ${result.exported} cards to “${result.deck}”${skipped}.`, 'info', 6000);
-    window.api.showItemInFolder(result.path);
   } catch (err) {
     toast(err.message, 'error', 8000);
   }

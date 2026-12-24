@@ -253,12 +253,21 @@ handle('dialog:openDocuments', async () => {
   return res.filePaths;
 });
 
+/**
+ * Paths the user personally picked in a save dialog. Export handlers may
+ * only write to a path in this set (consumed on use) — otherwise a
+ * compromised renderer could overwrite any file it can name.
+ */
+const dialogChosenPaths = new Set();
+
 handle('dialog:saveFile', async ({ defaultName, extension, label }) => {
   const res = await dialog.showSaveDialog(mainWindow, {
     defaultPath: defaultName,
     filters: [{ name: label ?? 'File', extensions: [extension] }],
   });
-  return res.canceled ? null : res.filePath;
+  if (res.canceled) return null;
+  dialogChosenPaths.add(res.filePath);
+  return res.filePath;
 });
 
 /* ---- library: every document is a copy inside library/<id>/ ---- */
@@ -378,7 +387,17 @@ handle('folders:quizzesWrite', (id, quizzes) => writeFolderQuizzes(libraryRoot()
 handle('folders:notesRead', (id) => readFolderNotes(libraryRoot(), id));
 handle('folders:notesWrite', (id, sheet) => writeFolderNotes(libraryRoot(), id, sheet));
 
-handle('anki:export', (payload) => buildApkg(payload));
+handle('anki:export', (payload) => {
+  const outPath = payload?.outPath;
+  if (typeof outPath !== 'string' || !dialogChosenPaths.has(outPath)) {
+    throw new Error('Export path was not chosen in the save dialog.');
+  }
+  dialogChosenPaths.delete(outPath);
+  if (path.extname(outPath).toLowerCase() !== '.apkg') {
+    throw new Error('Export path must end in .apkg');
+  }
+  return buildApkg(payload);
+});
 handle('ocr:page', (payload) => {
   // OCR results live with the document they belong to.
   const { paths } = getEntry(libraryRoot(), payload.libraryId);
@@ -390,11 +409,6 @@ handle('ocr:page', (payload) => {
 handle('ocr:cached', (payload) => {
   const { paths } = getEntry(libraryRoot(), payload.libraryId);
   return readCachedPage(payload, { cacheDir: paths.ocr });
-});
-
-handle('shell:showItem', (filePath) => {
-  shell.showItemInFolder(filePath);
-  return true;
 });
 
 /* ---- background-study job queue (persisted between launches) ---- */

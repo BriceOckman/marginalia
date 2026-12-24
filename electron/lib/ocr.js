@@ -3,6 +3,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createWorker, PSM } from 'tesseract.js';
 
+import { assertInside } from './paths.js';
+
 const require = createRequire(import.meta.url);
 
 /**
@@ -95,9 +97,18 @@ export async function terminateOcr() {
 }
 
 function cacheFile(cacheDir, contentHash, page) {
-  const dir = path.join(cacheDir, contentHash);
+  // Both values arrive from the renderer and become path segments: the hash
+  // must be a real sha256 hex and the page a bounded integer, or a value
+  // like '../../settings' would read/write JSON outside the cache.
+  if (typeof contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(contentHash)) {
+    throw new Error(`Invalid content hash: ${contentHash}`);
+  }
+  if (!Number.isInteger(page) || page < 1 || page > 100000) {
+    throw new Error(`Invalid page number: ${page}`);
+  }
+  const dir = assertInside(cacheDir, path.join(cacheDir, contentHash));
   fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, `page-${page}.json`);
+  return assertInside(cacheDir, path.join(dir, `page-${page}.json`));
 }
 
 /** Flatten Tesseract's block→paragraph→line tree into what the text layer needs. */

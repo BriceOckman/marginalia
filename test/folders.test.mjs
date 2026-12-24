@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { readFolderNotes, writeFolderNotes, notesPath } from '../electron/lib/folders.js';
+import { readFolderNotes, writeFolderNotes, notesPath, createFolder } from '../electron/lib/folders.js';
 
 /* ------------------------------------------------------------------ */
 /* Card backs must teach the subject, not describe the source          */
@@ -410,11 +410,12 @@ test('a merged card parses, and missing pieces come back empty for the caller to
 test("a folder's notes sheet round-trips, and a missing one reads empty", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'marginalia-folder-notes-'));
   try {
+    const folder = createFolder(root, 'Econ 101');
     // Nothing written yet: an empty sheet, not a throw.
-    const blank = readFolderNotes(root, 'econ-101');
+    const blank = readFolderNotes(root, folder.id);
     assert.deepEqual(blank, { html: '', quotes: [], marks: {}, updatedAt: null });
 
-    const saved = writeFolderNotes(root, 'econ-101', {
+    const saved = writeFolderNotes(root, folder.id, {
       html: '<p>Both readings treat scarcity as a starting point.</p>',
       quotes: [{ id: 'nq1', text: 'scarcity', scope: 'page:2', selector: {} }],
       marks: { junk: 1 },
@@ -422,14 +423,14 @@ test("a folder's notes sheet round-trips, and a missing one reads empty", () => 
     assert.match(saved.html, /scarcity as a starting point/);
     assert.ok(saved.updatedAt, 'a save is timestamped');
 
-    const read = readFolderNotes(root, 'econ-101');
+    const read = readFolderNotes(root, folder.id);
     assert.equal(read.html, saved.html);
     assert.equal(read.quotes.length, 1);
     assert.deepEqual(read.marks, { junk: 1 });
 
     // The sheet lives with the folder, not with any reading.
-    assert.ok(fs.existsSync(notesPath(root, 'econ-101')));
-    assert.match(notesPath(root, 'econ-101'), /_folders[/\\]econ-101[/\\]notes\.json$/);
+    assert.ok(fs.existsSync(notesPath(root, folder.id)));
+    assert.match(notesPath(root, folder.id), /_folders[/\\]econ-101-[a-z0-9]+[/\\]notes\.json$/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -438,10 +439,11 @@ test("a folder's notes sheet round-trips, and a missing one reads empty", () => 
 test("junk in a folder's notes file reads as an empty sheet", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'marginalia-folder-notes-'));
   try {
-    const file = notesPath(root, 'bad');
+    const folder = createFolder(root, 'Bad Notes');
+    const file = notesPath(root, folder.id);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{not json', 'utf8');
-    assert.deepEqual(readFolderNotes(root, 'bad'), { html: '', quotes: [], marks: {}, updatedAt: null });
+    assert.deepEqual(readFolderNotes(root, folder.id), { html: '', quotes: [], marks: {}, updatedAt: null });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
