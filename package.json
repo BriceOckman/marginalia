@@ -31,7 +31,7 @@
     "@tesseract.js-data/eng": "^1.0.0",
     "dompurify": "^3.5.2",
     "fflate": "^0.8.4",
-    "mammoth": "^1.12.3",
+    "mammoth": "^1.13.1",
     "pdfjs-dist": "^6.5.438",
     "sql.js": "^1.17.0",
     "tesseract.js": "^7.0.0"
