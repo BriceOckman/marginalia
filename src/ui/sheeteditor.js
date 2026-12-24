@@ -36,6 +36,17 @@ export function cleanSheetHtml(dirty) {
         node.setAttribute('target', '_blank');
         node.setAttribute('rel', 'noreferrer noopener');
       }
+      // Sheets share the app's DOM too: only the quote styling class (and
+      // mammoth's title classes, for document rendering) may survive —
+      // anything else could impersonate app chrome.
+      if (node.hasAttribute?.('class')) {
+        const kept = node
+          .getAttribute('class')
+          .split(/\s+/)
+          .filter((c) => c === 'note-quote' || c === 'doc-title' || c === 'doc-subtitle');
+        if (kept.length) node.setAttribute('class', kept.join(' '));
+        else node.removeAttribute('class');
+      }
     });
   }
   return DOMPurify.sanitize(String(dirty ?? ''), {

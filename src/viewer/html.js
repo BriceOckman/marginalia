@@ -10,7 +10,7 @@ const SCOPE = 'body';
  */
 export function mountHtml(scroll, doc) {
   const clean = DOMPurify.sanitize(doc.html ?? '', {
-    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'link', 'base'],
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'link', 'base', 'area', 'map'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'srcset', 'style'],
     ALLOW_DATA_ATTR: false,
     WHOLE_DOCUMENT: true,
@@ -18,6 +18,21 @@ export function mountHtml(scroll, doc) {
   });
 
   const content = el('div', { class: 'doc-content', html: clean });
+
+  // The document renders inside the app's own DOM, so its elements must
+  // not carry the app's namespace: an id like "modal" would hijack the
+  // app's element lookups, and a class like "modal-backdrop" would let a
+  // document paint fake app chrome (a full-screen phishing overlay).
+  // Strip id/name outright; keep only mammoth's title/subtitle classes.
+  for (const node of content.querySelectorAll('*')) {
+    node.removeAttribute('id');
+    node.removeAttribute('name');
+    if (node.hasAttribute('class')) {
+      const kept = node.getAttribute('class').split(/\s+/).filter((c) => c === 'doc-title' || c === 'doc-subtitle');
+      if (kept.length) node.setAttribute('class', kept.join(' '));
+      else node.removeAttribute('class');
+    }
+  }
   const hlLayer = el('div', { class: 'highlight-layer', 'data-anchor-skip': true });
   const wrap = el('div', { class: 'html-wrap' }, hlLayer, content);
 

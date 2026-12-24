@@ -10,6 +10,7 @@
 //   text.destroy();
 
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { PDF_LOAD_OPTIONS } from './pdfload.js';
 import {
   isScannedPage,
   ocrLayerText,
@@ -38,6 +39,7 @@ export async function openHeadlessPdf(doc, { onOcrStatus } = {}) {
   const ASSET_BASE = ensurePdfjs();
   const loadingTask = pdfjs.getDocument({
     data: doc.bytes,
+    ...PDF_LOAD_OPTIONS,
     cMapUrl: `${ASSET_BASE}cmaps/`,
     cMapPacked: true,
     standardFontDataUrl: `${ASSET_BASE}standard_fonts/`,

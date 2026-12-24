@@ -94,7 +94,7 @@ export function renderHighlights(host, app) {
 function restoreNoteEditor(host, annotations, app, wasTyping) {
   if (!openNote) return;
   const annotation = annotations.find((item) => item.id === openNote.id);
-  const card = host.querySelector(`.anno[data-id="${openNote.id}"]`);
+  const card = host.querySelector(`.anno[data-id="${CSS.escape(openNote.id)}"]`);
   if (!annotation || !card) {
     // The highlight it belonged to is gone (deleted, or a different reading).
     openNote = null;

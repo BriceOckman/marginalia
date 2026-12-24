@@ -3007,7 +3007,7 @@ function focusCard(cardId) {
   app.cardSearch = '';
   state.tab = 'cards';
   render();
-  const node = dom.panels.cards.querySelector(`.card-item[data-id="${cardId}"]`);
+  const node = dom.panels.cards.querySelector(`.card-item[data-id="${CSS.escape(cardId)}"]`);
   if (!node) return;
   node.scrollIntoView({ block: 'center', behavior: 'smooth' });
   node.classList.add('is-flash');
@@ -3175,7 +3175,7 @@ function newCard() {
   state.tab = 'cards';
   render();
   requestAnimationFrame(() => {
-    const node = dom.panels.cards.querySelector(`.card-item[data-id="${card.id}"]`);
+    const node = dom.panels.cards.querySelector(`.card-item[data-id="${CSS.escape(card.id)}"]`);
     node?.scrollIntoView({ block: 'center' });
     node?.querySelector('.card-text')?.focus();
   });
