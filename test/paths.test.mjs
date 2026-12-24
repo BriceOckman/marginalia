@@ -33,6 +33,11 @@ test('library entry paths reject traversal and malformed ids', () => {
     assert.throws(() => getEntry(root, '../_folders'), /Not in library|Not a library entry id/);
     const ok = entryPaths(root, 'chapter-5-3fa9c1d2', '../../settings.json');
     assert.equal(ok.doc, path.join(root, 'chapter-5-3fa9c1d2', 'settings.json'));
+    // slugify() can leave a trailing hyphen when it slices a slug at 48
+    // chars, producing a double hyphen before the hash; that generated
+    // shape must stay valid (Codex review, PR #33).
+    const boundary = entryPaths(root, `${'a'.repeat(47)}--abcdef01`, 'x.pdf');
+    assert.equal(boundary.dir, path.join(root, `${'a'.repeat(47)}--abcdef01`));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

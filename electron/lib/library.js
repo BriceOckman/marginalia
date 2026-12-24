@@ -43,8 +43,13 @@ export function entryIdFor(fileName, contentHash) {
   return `${slugify(path.parse(fileName).name)}-${contentHash.slice(0, 8)}`;
 }
 
-/** Entry ids are generated: slug + '-' + first 8 hex of the content hash. */
-const ENTRY_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}$/;
+/**
+ * Entry ids are generated: slug + '-' + first 8 hex of the content hash.
+ * slugify() slices the slug to 48 chars after trimming, so a slug cut at
+ * the boundary can end in a hyphen and the id contains '--' before the
+ * hash — that shape must stay valid or existing entries vanish.
+ */
+const ENTRY_ID_RE = /^[a-z0-9][a-z0-9-]*-[0-9a-f]{8}$/;
 
 export function isEntryId(id) {
   return typeof id === 'string' && ENTRY_ID_RE.test(id);
