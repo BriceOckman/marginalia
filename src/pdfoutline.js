@@ -1,4 +1,5 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { PDF_LOAD_OPTIONS } from './pdfload.js';
 
 /**
  * Section headers for a PDF: [{ id, title, fromPage, toPage }].
@@ -74,7 +75,7 @@ export async function outlineSectionsForBytes(bytes) {
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.mjs', document.baseURI).href;
     workerReady = true;
   }
-  const loadingTask = pdfjs.getDocument({ data: bytes });
+  const loadingTask = pdfjs.getDocument({ data: bytes, ...PDF_LOAD_OPTIONS });
   const pdf = await loadingTask.promise;
   try {
     return await outlineSections(pdf);

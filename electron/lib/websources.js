@@ -137,9 +137,20 @@ export function webSourceLinks(annotations, text = '') {
   return links;
 }
 
+/** Escape the Markdown link syntax out of an untrusted title/URL. */
+function escapeLinkText(value) {
+  return String(value).replace(/[\[\]()]/g, '\\$&');
+}
+
+function escapeLinkUrl(value) {
+  return String(value).replace(/[\s()]/g, (c) => encodeURIComponent(c));
+}
+
 /** Append a Markdown Sources list; returns the text unchanged when empty. */
 export function appendSourcesSection(text, links) {
   if (!links?.length) return text;
-  const lines = links.map(({ url, title }) => `- [${title}](${url})`);
+  // Titles come from web pages: without escaping, a title containing
+  // `](https://evil.example)` injects an attacker-chosen link.
+  const lines = links.map(({ url, title }) => `- [${escapeLinkText(title)}](${escapeLinkUrl(url)})`);
   return `${String(text).replace(/\s+$/, '')}\n\n**Sources:**\n${lines.join('\n')}`;
 }

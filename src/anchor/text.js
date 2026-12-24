@@ -258,7 +258,7 @@ function phraseWordPattern(word) {
   return word
     .split(/(\.{3,}|\u2026)/)
     .map((part) => {
-      if (/^(\.{3,}|\u2026)$/.test(part)) return '[\\s\\S]*?';
+      if (/^(\.{3,}|\u2026)$/.test(part)) return '[\\s\\S]{0,200}?';
       // A hyphen inside a word is optional: the document may hyphenate the
       // word across a line break ("trans-portation") or not ("transportation").
       return escapeRegExp(part).replace(/-(?=[\p{L}\p{N}])/gu, '-?');
@@ -304,9 +304,22 @@ export function findPhrase(text, phrase) {
     return null;
   };
 
-  // The full phrase first: exact, then case-insensitive.
-  const full = tryPattern(foldedNeedle);
-  if (full) return full;
+  // Backtracking risk lives in the ellipsis wildcards, not in length
+  // itself: a long *verbatim* quote must still match in full, or an
+  // earlier passage sharing its first 200 chars wins and Ask navigates
+  // to the wrong passage (Codex review, PR #34). So: the full needle is
+  // always tried when it has no ellipsis (a literal phrase pattern is
+  // linear in practice), and with ellipses it is tried up to 600 chars
+  // with each wildcard bounded in phraseWordPattern. Beyond that, the
+  // fragment fallback below — capped at 200 chars per fragment — is the
+  // only path.
+  const MAX_PATTERN_NEEDLE = 200;
+  const hasEllipsis = /(\.{3,}|\u2026)/.test(foldedNeedle);
+  const fullLimit = hasEllipsis ? 600 : 5000;
+  if (foldedNeedle.length <= fullLimit) {
+    const full = tryPattern(foldedNeedle);
+    if (full) return full;
+  }
 
   // A model quote sometimes trims a closing clause, so fall back to
   // progressively shorter leading fragments, longest first. Iterative, not
@@ -318,6 +331,7 @@ export function findPhrase(text, phrase) {
     const words = foldedNeedle.split(/\s+/);
     for (let count = words.length - 1; count >= 4; count -= 1) {
       const fragment = words.slice(0, count).join(' ');
+      if (fragment.length > MAX_PATTERN_NEEDLE) continue;
       if (fragment.length < 24) break;
       const hit = tryPattern(fragment);
       if (hit) return hit;

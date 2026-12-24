@@ -52,7 +52,11 @@ const MIME_BY_EXT = {
  * renderer runs on a custom scheme with no filesystem access, so local images
  * are inlined as data URIs at load time.
  */
+/** Total bytes of local images inlined into one HTML document. */
+const MAX_INLINED_IMAGE_TOTAL = 32 * 1024 * 1024;
+
 function inlineLocalImages(html, baseDir) {
+  let inlinedTotal = 0;
   return html.replace(/(<img\b[^>]*?\ssrc\s*=\s*)(["'])(.*?)\2/gi, (match, prefix, quote, src) => {
     if (/^(data:|https?:|\/\/)/i.test(src)) return match;
     try {
@@ -60,6 +64,8 @@ function inlineLocalImages(html, baseDir) {
       if (!fs.existsSync(abs)) return match;
       const stat = fs.statSync(abs);
       if (stat.size > 8 * 1024 * 1024) return match;
+      if (inlinedTotal + stat.size > MAX_INLINED_IMAGE_TOTAL) return match;
+      inlinedTotal += stat.size;
       const mime = MIME_BY_EXT[path.extname(abs).toLowerCase()];
       if (!mime) return match;
       const b64 = fs.readFileSync(abs).toString('base64');
@@ -70,7 +76,12 @@ function inlineLocalImages(html, baseDir) {
   });
 }
 
+const MAX_DOCX_IMAGES = 100;
+const MAX_DOCX_IMAGE_BYTES = 32 * 1024 * 1024;
+
 async function convertDocx(buffer, contentHash, cacheDirPath) {
+  let imageCount = 0;
+  let imageBytes = 0;
   fs.mkdirSync(cacheDirPath, { recursive: true });
   const cached = path.join(cacheDirPath, `${contentHash}.html`);
   if (fs.existsSync(cached)) {
@@ -89,7 +100,12 @@ async function convertDocx(buffer, contentHash, cacheDirPath) {
         'strike => s',
       ],
       convertImage: mammoth.images.imgElement(async (image) => {
+        // A hostile DOCX can carry thousands of images or a few enormous
+        // ones; past the caps the image is dropped, not inlined.
+        imageCount += 1;
         const base64 = await image.read('base64');
+        imageBytes += base64.length;
+        if (imageCount > MAX_DOCX_IMAGES || imageBytes > MAX_DOCX_IMAGE_BYTES) return { src: '' };
         return { src: `data:${image.contentType};base64,${base64}` };
       }),
     }
@@ -108,10 +124,19 @@ async function convertDocx(buffer, contentHash, cacheDirPath) {
  * Returns a uniform document descriptor. PDFs come back as raw bytes for
  * pdf.js; DOCX and HTML come back as an HTML string the renderer sanitizes.
  */
+/** Per-type size caps: the whole file is read into memory and parsed. */
+const MAX_FILE_BYTES = { pdf: 100 * 1024 * 1024, docx: 50 * 1024 * 1024, html: 50 * 1024 * 1024 };
+
 export async function loadDocument(filePath, { cacheDir } = {}) {
   if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
 
   const docType = docTypeFor(filePath);
+  const fileSize = fs.statSync(filePath).size;
+  if (fileSize > MAX_FILE_BYTES[docType]) {
+    throw new Error(
+      `This ${docType.toUpperCase()} is ${(fileSize / 1024 / 1024).toFixed(0)} MB — over the ${MAX_FILE_BYTES[docType] / 1024 / 1024} MB limit Marginalia will open.`
+    );
+  }
   const buffer = fs.readFileSync(filePath);
   const contentHash = hashBuffer(buffer);
   const stat = fs.statSync(filePath);

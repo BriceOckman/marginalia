@@ -4,6 +4,7 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { buildIndex } from '../anchor/text.js';
 import { outlineSections } from '../pdfoutline.js';
+import { PDF_LOAD_OPTIONS } from '../pdfload.js';
 import { el } from '../util.js';
 import {
   isScannedPage,
@@ -25,6 +26,7 @@ const ASSET_BASE = new URL('./', document.baseURI).href;
 export async function mountPdf(scroll, doc, { onPageReady, onStatus, onRetryStudy, studyInfo } = {}) {
   const loadingTask = pdfjs.getDocument({
     data: doc.bytes,
+    ...PDF_LOAD_OPTIONS,
     cMapUrl: `${ASSET_BASE}cmaps/`,
     cMapPacked: true,
     standardFontDataUrl: `${ASSET_BASE}standard_fonts/`,

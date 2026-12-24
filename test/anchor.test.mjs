@@ -91,6 +91,21 @@ test('findPhrase resolves a quote whose trailing clause was trimmed', () => {
   assert.equal(text.slice(hit.start, hit.end), passage);
 });
 
+test('findPhrase matches a long verbatim quote in full, not an earlier passage sharing its prefix', () => {
+  // Regression (Codex review, PR #34): two passages share their first
+  // ~200 characters; a >200-char quote that occurs verbatim later must
+  // resolve to the later passage, not to a prefix fragment of the first.
+  const shared =
+    'When the committee considered the proposal it weighed the costs against the benefits ' +
+    'and set out the principles that any settlement would have to respect in practice ';
+  const first = `${shared}before rejecting the motion outright for want of a quorum.`;
+  const second = `${shared}before adopting the motion in full and recording the decision.`;
+  const text = `${first} Interlude. ${second}`;
+  const hit = findPhrase(text, second);
+  assert.ok(hit);
+  assert.equal(text.slice(hit.start, hit.end), second);
+});
+
 test('findPhrase returns null quickly for a long quote absent from a long document', () => {
   const para =
     'The mitochondria is the powerhouse of the cell, generating adenosine ' +

@@ -76,7 +76,7 @@ export function createHighlighter(
   }
 
   function setHover(layer, id, on) {
-    for (const node of layer.querySelectorAll(`.hl[data-id="${id}"]`)) {
+    for (const node of layer.querySelectorAll(`.hl[data-id="${CSS.escape(id)}"]`)) {
       node.classList.toggle('is-hover', on);
     }
   }
@@ -146,7 +146,7 @@ export function createHighlighter(
       if (!hover) return;
       if (hover.kind === 'hl') {
         for (const { id } of hover.highlights) {
-          for (const node of scrollEl.querySelectorAll(`.hl[data-id="${id}"]`)) node.classList.remove('is-hover');
+          for (const node of scrollEl.querySelectorAll(`.hl[data-id="${CSS.escape(id)}"]`)) node.classList.remove('is-hover');
         }
         onHighlightHover?.(null, hover.node);
       } else {
@@ -461,7 +461,7 @@ export function createHighlighter(
     paintScope(annotation.scope);
 
     const parts = viewer.scopeParts(annotation.scope);
-    const node = parts?.layer.querySelector(`.hl[data-id="${id}"]`);
+    const node = parts?.layer.querySelector(`.hl[data-id="${CSS.escape(id)}"]`);
     if (node) {
       node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
