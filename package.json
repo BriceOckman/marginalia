@@ -2,7 +2,7 @@
   "name": "marginalia",
   "productName": "Marginalia",
   "version": "0.1.0",
-  "description": "Read, annotate, and build flashcards from PDFs, HTML, and DOCX. Annotations are saved next to your files.",
+  "description": "Read, annotate, and build flashcards from PDFs, HTML, and DOCX. Opening a file copies it into the app's library; annotations are saved beside that copy, and your originals are never modified.",
   "main": "electron/main.js",
   "type": "module",
   "scripts": {
@@ -14,22 +14,33 @@
     "test:browser": "node test/harness/run.mjs",
     "test:electron": "node test/electron/smoke.mjs"
   },
-  "author": "",
+  "author": "Brice Ockman",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BriceOckman/marginalia.git"
+  },
+  "homepage": "https://github.com/BriceOckman/marginalia#readme",
+  "bugs": {
+    "url": "https://github.com/BriceOckman/marginalia/issues"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
-    "adm-zip": "^0.6.1",
-    "dompurify": "^3.4.15",
+    "dompurify": "^3.5.2",
+    "fflate": "^0.8.4",
     "mammoth": "^1.12.3",
-    "pdfjs-dist": "^6.3.289",
-    "sql.js": "^1.14.2",
+    "pdfjs-dist": "^6.5.438",
+    "sql.js": "^1.17.0",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
-    "electron": "^44.3.0",
-    "electron-builder": "^26.15.3",
+    "electron": "^44.13.3",
+    "electron-builder": "^26.18.1",
     "esbuild": "^0.28.2",
-    "playwright": "^1.56.0"
+    "playwright": "^1.66.1"
   },
   "build": {
     "appId": "com.marginalia.app",

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import AdmZip from 'adm-zip';
+import { zipSync } from 'fflate';
 
 import { loadDocument, docTypeFor, listSupported } from '../electron/lib/docs.js';
 
@@ -13,7 +13,11 @@ fs.mkdirSync(cacheDir, { recursive: true });
 
 /** Build a minimal but valid .docx so the real mammoth path is exercised. */
 function makeDocx(outPath) {
-  const zip = new AdmZip();
+  const files = {};
+  const zip = {
+    addFile: (name, buf) => { files[name] = new Uint8Array(buf); },
+    writeZip: (out) => fs.writeFileSync(out, zipSync(files)),
+  };
 
   zip.addFile(
     '[Content_Types].xml',

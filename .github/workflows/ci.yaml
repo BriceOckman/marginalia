@@ -18,12 +18,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege: CI only ever reads the repo (npm ci runs dependency
+# install scripts, so the checkout token must not be lying around with
+# write access). Checkouts therefore don't persist credentials either.
+permissions:
+  contents: read
+
 jobs:
   unit:
     name: unit tests + build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -35,8 +44,11 @@ jobs:
   browser:
     name: playwright viewer harness
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -55,8 +67,11 @@ jobs:
   electron:
     name: electron smoke test
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24

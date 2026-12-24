@@ -4,3 +4,20 @@ dist/
 *.log
 .DS_Store
 library/
+
+# Secrets and local state — never commit these.
+.env
+.env.*
+settings.json
+recents.json
+*.pem
+*.key
+*.p12
+
+# Test output and exports
+test-results/
+coverage/
+*.apkg
+*.annotations.json
+
+.vscode/
