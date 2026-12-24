@@ -1121,7 +1121,7 @@ async function runScan() {
 
   const viewer = await mountPdf(
     scroll,
-    { docType: 'pdf', name: 'scanned.pdf', contentHash: 'harness-scan', bytes },
+    { docType: 'pdf', name: 'scanned.pdf', contentHash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', bytes },
     { onPageReady: (scope) => ready.push(scope), onStatus: (status) => statuses.push(status.kind) }
   );
 
@@ -1224,7 +1224,7 @@ async function runScan() {
     const bytes2 = new Uint8Array(await (await fetch('scanned.pdf')).arrayBuffer());
     const viewer2 = await mountPdf(
       document.getElementById('scroll'),
-      { docType: 'pdf', name: 'scanned.pdf', contentHash: 'harness-scan', bytes: bytes2 },
+      { docType: 'pdf', name: 'scanned.pdf', contentHash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', bytes: bytes2 },
       {
         onPageReady: (scope) => {
           reopened.push(scope);
