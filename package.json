@@ -37,7 +37,7 @@
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
-    "electron": "^44.13.3",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.1",
     "esbuild": "^0.28.2",
     "playwright": "^1.66.1"
