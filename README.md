@@ -31,12 +31,32 @@ Summaries, explanations, and drafted card backs go through OpenRouter's OpenAI-c
 endpoint directly from your machine with that key, so any model on openrouter.ai works. Settings
 loads the live catalogue and groups it into **Free** and **Paid**; the free-tier models
 (OpenRouter's `:free` variants) cost nothing but are rate-limited. A built-in list is used if
-the catalogue can't be reached. Nothing else leaves your
-computer. The key is encrypted with Electron's `safeStorage`, which is backed by the macOS
+the catalogue can't be reached. The key is encrypted with Electron's `safeStorage`, which is backed by the macOS
 Keychain. If you'd rather not store it at all, set `OPENROUTER_API_KEY` in the environment
 instead.
 
 Everything except the AI features works without a key.
+
+## What leaves your machine
+
+Marginalia is local-first: your documents, annotations, and cards never leave your computer,
+and OCR runs entirely on-device. The exceptions are the AI features, and only when you use
+them:
+
+- **AI requests go to OpenRouter, under your own key.** When you ask for a summary, an
+  explanation, an answer in the Ask tab, study items, or a quiz, the relevant document text
+  (the page, section, or excerpts the feature works on) is sent to OpenRouter and to the
+  model you picked there. Ask's web fallback additionally runs OpenRouter's web search.
+- **The automatic features are off by default.** *Auto-overview* and *Auto-study* would send
+  document text as you open and read, spending your key without a click — both are opt-in in
+  Settings, and stay off until you turn them on.
+- **The model catalogue is fetched from OpenRouter** when Settings loads it (no document
+  content, just the request for the list).
+- **HTML files can reference remote images.** Opening a saved web page inlines its local
+  images; an image still pointing at an `https://` address is not fetched by the renderer
+  (the Content-Security-Policy blocks it), so opening a page fires no tracking pixels.
+
+There is no analytics, telemetry, or update check.
 
 ## How it works
 
@@ -159,7 +179,7 @@ case-insensitive: *load* never underlines *Workload*.
 
 ### Auto-study
 
-With **Auto-study pages as you read** on (Settings, default on), every page — or every heading
+With **Auto-study pages as you read** on (Settings, off by default — it spends your key as you read), every page — or every heading
 section of an HTML/DOCX document — is sent to the model once as it comes into view. The model
 returns the **vocabulary** worth learning, as verbatim spans, and the app anchors each one with
 the same engine used for manual highlights: the term is **highlighted green** at its first
@@ -522,9 +542,9 @@ mutates the cards it was handed.
 
 ### Summaries and questions
 
-When a document opens, an overview summary is generated automatically and cached in the sidecar
-file, so each document is only ever summarized once (turn this off in Settings). It gives a
-paragraph of orientation, key points, and key terms.
+If **Auto-overview** is on in Settings (off by default), an overview summary is generated
+automatically when a document opens and cached in the sidecar file, so each document is only
+ever summarized once. It gives a paragraph of orientation, key points, and key terms.
 
 Documents longer than ~14 000 characters are summarized **map-reduce**: the app digests
 contiguous chunks (page ranges for a PDF, runs of heading sections otherwise), then writes the
@@ -832,3 +852,15 @@ assumes — it keeps the app working across Electron versions instead of only th
 - OCR accuracy follows scan quality: skewed or low-resolution scans may produce a few misread words, which then show up in the anchor text and in summaries.
 - `.apkg` export writes new cards each time; re-exporting the same deck creates duplicates in
   Anki rather than updating the previous import.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability. In short: Marginalia opens
+files you may not trust, so the renderer is sandboxed and isolated, document HTML is sanitized
+and stripped of the app's own element ids/classes, and every file path the main process builds
+from renderer input is containment-checked. Your OpenRouter key is encrypted at rest and never
+exposed to the renderer.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
