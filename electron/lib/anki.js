@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import AdmZip from 'adm-zip';
+import { zipSync } from 'fflate';
 import initSqlJs from 'sql.js';
 
 const require = createRequire(import.meta.url);
@@ -350,12 +350,16 @@ export async function buildApkg({ outPath, deckName, cards, extraTags = [] }) {
   const collection = Buffer.from(db.export());
   db.close();
 
-  const zip = new AdmZip();
-  zip.addFile('collection.anki2', collection);
-  zip.addFile('media', Buffer.from('{}', 'utf8'));
+  // fflate replaced adm-zip (which carries an unfixed high-severity DoS
+  // advisory for its extraction path; this app only ever writes zips, but
+  // a maintained writer removes the alert entirely).
+  const zipBytes = zipSync({
+    'collection.anki2': collection,
+    media: new TextEncoder().encode('{}'),
+  });
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  zip.writeZip(outPath);
+  fs.writeFileSync(outPath, zipBytes);
 
   return { path: outPath, deck, exported, skipped };
 }

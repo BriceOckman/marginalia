@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import AdmZip from 'adm-zip';
+import { unzipSync } from 'fflate';
 import initSqlJs from 'sql.js';
 
 import {
@@ -59,13 +59,13 @@ test('builds a real .apkg whose collection opens as SQLite', async () => {
   assert.equal(result.skipped.length, 1);
   assert.ok(fs.existsSync(out));
 
-  const zip = new AdmZip(out);
-  const names = zip.getEntries().map((e) => e.entryName).sort();
+  const zip = unzipSync(new Uint8Array(fs.readFileSync(out)));
+  const names = Object.keys(zip).sort();
   assert.deepEqual(names, ['collection.anki2', 'media']);
-  assert.equal(zip.getEntry('media').getData().toString(), '{}');
+  assert.equal(new TextDecoder().decode(zip['media']), '{}');
 
   const SQL = await initSqlJs({ wasmBinary: fs.readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm')) });
-  const db = new SQL.Database(zip.getEntry('collection.anki2').getData());
+  const db = new SQL.Database(zip['collection.anki2']);
 
   const tables = db.exec("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")[0]
     .values.flat();

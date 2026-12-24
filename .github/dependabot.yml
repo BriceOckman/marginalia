@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Electron ships security fixes on its own cadence and a major
+      # every ~8 weeks; keep its bumps separate from everything else.
+      electron:
+        patterns:
+          - "electron"
+          - "electron-builder"
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
