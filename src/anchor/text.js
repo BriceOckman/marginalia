@@ -304,11 +304,19 @@ export function findPhrase(text, phrase) {
     return null;
   };
 
-  // No single regex is built from more than ~200 chars of needle: longer
-  // patterns are where backtracking blows up. A long quote still anchors
-  // via the fragment fallback below, whose fragments obey the same cap.
+  // Backtracking risk lives in the ellipsis wildcards, not in length
+  // itself: a long *verbatim* quote must still match in full, or an
+  // earlier passage sharing its first 200 chars wins and Ask navigates
+  // to the wrong passage (Codex review, PR #34). So: the full needle is
+  // always tried when it has no ellipsis (a literal phrase pattern is
+  // linear in practice), and with ellipses it is tried up to 600 chars
+  // with each wildcard bounded in phraseWordPattern. Beyond that, the
+  // fragment fallback below — capped at 200 chars per fragment — is the
+  // only path.
   const MAX_PATTERN_NEEDLE = 200;
-  if (foldedNeedle.length <= MAX_PATTERN_NEEDLE) {
+  const hasEllipsis = /(\.{3,}|\u2026)/.test(foldedNeedle);
+  const fullLimit = hasEllipsis ? 600 : 5000;
+  if (foldedNeedle.length <= fullLimit) {
     const full = tryPattern(foldedNeedle);
     if (full) return full;
   }
