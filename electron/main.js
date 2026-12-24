@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell, net } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, net } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -108,11 +108,20 @@ const MIME = {
 function registerAppProtocol() {
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
-    // app://bundle/<path>
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
-    const target = path.join(BUILD_DIR, rel);
+    // Only app://bundle/<path> is served; any other host is refused.
+    if (url.hostname !== 'bundle') {
+      return new Response('Forbidden', { status: 403 });
+    }
+    let rel;
+    try {
+      rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
+    const target = path.resolve(BUILD_DIR, rel);
     // Refuse anything that escapes the build directory.
-    if (!target.startsWith(BUILD_DIR)) {
+    const relToBuild = path.relative(BUILD_DIR, target);
+    if (relToBuild === '..' || relToBuild.startsWith(`..${path.sep}`) || path.isAbsolute(relToBuild)) {
       return new Response('Forbidden', { status: 403 });
     }
     const res = await net.fetch(pathToFileURL(target).toString());
@@ -122,6 +131,18 @@ function registerAppProtocol() {
     headers.set('Content-Type', type);
     return new Response(res.body, { status: res.status, headers });
   });
+}
+
+/** Open an http(s) URL in the real browser; anything else is ignored. */
+function openExternalHttp(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.hostname) {
+      shell.openExternal(url.toString());
+    }
+  } catch {
+    // Not a parseable URL — nothing to open.
+  }
 }
 
 function createWindow() {
@@ -136,7 +157,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       // Chromium pauses timers and animation frames for a window it thinks
       // nobody is looking at. This app is meant to keep working while
       // minimised — auto-study runs for minutes — and a paused frame loop
@@ -149,9 +170,22 @@ function createWindow() {
 
   // External links open in the real browser, never inside the app.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    openExternalHttp(url);
     return { action: 'deny' };
   });
+
+  // The window may only ever display the bundled app. Any in-frame
+  // navigation or redirect to another origin is refused, and http(s)
+  // targets are handed to the real browser instead — otherwise a page
+  // rendered from an untrusted document could navigate the window away
+  // and inherit the preload bridge (window.api).
+  const guardNavigation = (event, url) => {
+    if (url.startsWith('app://bundle/')) return;
+    event.preventDefault();
+    openExternalHttp(url);
+  };
+  mainWindow.webContents.on('will-navigate', guardNavigation);
+  mainWindow.webContents.on('will-redirect', guardNavigation);
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -159,6 +193,11 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // The app never needs device permissions (camera, mic, geolocation,
+  // notifications, …); deny every request outright.
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
   registerAppProtocol();
   createWindow();
   app.on('activate', () => {
@@ -180,8 +219,14 @@ app.on('will-quit', () => {
 
 /** Wrap a handler so renderer-side callers get {ok,data} | {ok:false,error} instead of raw throws. */
 function handle(channel, fn) {
-  ipcMain.handle(channel, async (_event, ...args) => {
+  ipcMain.handle(channel, async (event, ...args) => {
     try {
+      // Only the bundled app may use IPC. A frame that navigated anywhere
+      // else (or a subframe) gets nothing.
+      const senderUrl = event.senderFrame?.url ?? '';
+      if (!senderUrl.startsWith('app://bundle/')) {
+        throw new Error(`IPC ${channel} refused for sender ${senderUrl || '(unknown)'}`);
+      }
       return { ok: true, data: await fn(...args) };
     } catch (err) {
       console.error(`[ipc:${channel}]`, err);
