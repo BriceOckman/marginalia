@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import mammoth from 'mammoth';
 
+import { assertInside } from './paths.js';
+
 /**
  * Where converted DOCX HTML is cached. Resolved lazily so this module can be
  * exercised in tests without pulling in Electron.
@@ -54,8 +56,7 @@ function inlineLocalImages(html, baseDir) {
   return html.replace(/(<img\b[^>]*?\ssrc\s*=\s*)(["'])(.*?)\2/gi, (match, prefix, quote, src) => {
     if (/^(data:|https?:|\/\/)/i.test(src)) return match;
     try {
-      const abs = path.resolve(baseDir, decodeURIComponent(src));
-      if (!abs.startsWith(path.resolve(baseDir))) return match;
+      const abs = assertInside(baseDir, path.resolve(baseDir, decodeURIComponent(src)));
       if (!fs.existsSync(abs)) return match;
       const stat = fs.statSync(abs);
       if (stat.size > 8 * 1024 * 1024) return match;

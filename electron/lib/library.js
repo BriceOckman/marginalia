@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { docTypeFor } from './docs.js';
 import { readSidecar, writeSidecar } from './sidecar.js';
+import { assertInside } from './paths.js';
 
 /**
  * The library: one folder per document, holding a copy of the original, its
@@ -42,21 +43,36 @@ export function entryIdFor(fileName, contentHash) {
   return `${slugify(path.parse(fileName).name)}-${contentHash.slice(0, 8)}`;
 }
 
+/** Entry ids are generated: slug + '-' + first 8 hex of the content hash. */
+const ENTRY_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}$/;
+
+export function isEntryId(id) {
+  return typeof id === 'string' && ENTRY_ID_RE.test(id);
+}
+
 /** Every path that belongs to one library entry. */
 export function entryPaths(root, id, docName) {
-  const dir = path.join(root, id);
+  if (!isEntryId(id)) throw new Error(`Not a library entry id: ${id}`);
+  const dir = assertInside(root, path.join(root, id));
   return {
     dir,
     meta: path.join(dir, META_FILE),
     annotations: path.join(dir, ANNOTATIONS_FILE),
-    doc: docName ? path.join(dir, docName) : null,
+    // A name read back from meta.json is data, not a path: basename only,
+    // so a tampered meta can't point the doc read/write outside the entry.
+    doc: docName ? path.join(dir, path.basename(docName)) : null,
     cache: path.join(dir, 'cache'),
     ocr: path.join(dir, 'cache', 'ocr'),
   };
 }
 
 function readMeta(root, id) {
-  const { meta } = entryPaths(root, id);
+  let meta;
+  try {
+    ({ meta } = entryPaths(root, id));
+  } catch {
+    return null;
+  }
   try {
     return JSON.parse(fs.readFileSync(meta, 'utf8'));
   } catch {
@@ -135,7 +151,7 @@ export function listLibrary(root) {
     if (!dirent.isDirectory()) continue;
     const meta = readMeta(root, dirent.name);
     if (!meta) continue;
-    const paths = entryPaths(root, meta.id, meta.name);
+    const paths = entryPaths(root, dirent.name, meta.name);
     if (!fs.existsSync(paths.doc)) continue;
     let counts = { annotations: 0, flashcards: 0, hasSummary: false };
     try {

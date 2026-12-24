@@ -79,7 +79,6 @@ contextBridge.exposeInMainWorld('api', {
   exportAnki: (payload) => call('anki:export', payload),
   ocrPage: (payload) => call('ocr:page', payload),
   ocrCached: (payload) => call('ocr:cached', payload),
-  showItemInFolder: (filePath) => call('shell:showItem', filePath),
 
   // Background-study job queue, persisted by the main process.
   bgJobs: {

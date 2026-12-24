@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { listLibrary, getEntry, entryPaths } from './library.js';
 import { readSidecar } from './sidecar.js';
+import { assertInside } from './paths.js';
 
 /**
  * Folders group readings for a class. A folder is a named set of library ids —
@@ -24,7 +25,19 @@ function indexPath(root) {
 }
 
 function folderDir(root, id) {
-  return path.join(root, FOLDERS_DIR, id);
+  return assertInside(path.join(root, FOLDERS_DIR), path.join(root, FOLDERS_DIR, id));
+}
+
+/**
+ * The deck/quizzes/notes files live under a folder id the renderer supplies.
+ * Containment alone isn't enough — a well-formed but unknown id would still
+ * create directories and files — so these operations require the folder to
+ * exist in the index, like rename/setReadings/aggregate already do.
+ */
+function requireFolder(root, id) {
+  const folder = readIndex(root).folders.find((item) => item.id === id);
+  if (!folder) throw new Error('No such folder.');
+  return folder;
 }
 
 export function deckPath(root, id) {
@@ -199,6 +212,7 @@ export function quizzesPath(root, id) {
 }
 
 export function readFolderQuizzes(root, id) {
+  requireFolder(root, id);
   try {
     const data = JSON.parse(fs.readFileSync(quizzesPath(root, id), 'utf8'));
     return Array.isArray(data.quizzes) ? data.quizzes : [];
@@ -208,6 +222,7 @@ export function readFolderQuizzes(root, id) {
 }
 
 export function writeFolderQuizzes(root, id, quizzes) {
+  requireFolder(root, id);
   writeJsonAtomic(quizzesPath(root, id), { version: 1, quizzes });
   return quizzes;
 }
@@ -226,6 +241,7 @@ export function notesPath(root, id) {
 }
 
 export function readFolderNotes(root, id) {
+  requireFolder(root, id);
   try {
     const data = JSON.parse(fs.readFileSync(notesPath(root, id), 'utf8'));
     const sheet = data.sheet ?? data;
@@ -241,6 +257,7 @@ export function readFolderNotes(root, id) {
 }
 
 export function writeFolderNotes(root, id, sheet) {
+  requireFolder(root, id);
   const clean = {
     html: typeof sheet?.html === 'string' ? sheet.html : '',
     quotes: Array.isArray(sheet?.quotes) ? sheet.quotes : [],
@@ -252,6 +269,7 @@ export function writeFolderNotes(root, id, sheet) {
 }
 
 export function readDeck(root, id) {
+  requireFolder(root, id);
   try {
     const deck = JSON.parse(fs.readFileSync(deckPath(root, id), 'utf8'));
     return {
@@ -266,11 +284,13 @@ export function readDeck(root, id) {
 }
 
 export function writeDeck(root, id, deck) {
+  requireFolder(root, id);
   writeJsonAtomic(deckPath(root, id), { ...deck, version: 1 });
   return readDeck(root, id);
 }
 
 export function clearDeck(root, id) {
+  requireFolder(root, id);
   const file = deckPath(root, id);
   if (fs.existsSync(file)) fs.rmSync(file);
   return readDeck(root, id);
