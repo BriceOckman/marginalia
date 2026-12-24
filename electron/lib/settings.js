@@ -4,8 +4,12 @@ import path from 'node:path';
 
 const DEFAULTS = {
   model: 'anthropic/claude-sonnet-4.5',
-  autoOverview: true,
-  autoStudy: true,
+  // Both auto features send document text to OpenRouter (and spend the
+  // user's key) without a click, so they are opt-in: off until the user
+  // turns them on in Settings. Existing saved settings are unaffected —
+  // these are only the defaults a fresh profile starts from.
+  autoOverview: false,
+  autoStudy: false,
   autoStudyMaxPages: 60,
   maxContextChars: 120000,
   requestTimeoutMs: 120000,
